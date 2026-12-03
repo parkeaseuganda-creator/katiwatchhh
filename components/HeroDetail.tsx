@@ -2,7 +2,6 @@ import React from "react";
 import Image from "next/image";
 import { Play, Download } from "lucide-react";
 import { useAuth } from "./AuthProvider";
-import { useAuthCheck } from "./AuthRequiredModal";
 import { ShareButton } from "./ShareButton";
 
 interface HeroDetailProps {
@@ -16,7 +15,6 @@ interface HeroDetailProps {
   onWatch: () => void;
   onDownload: () => void;
   primaryColor?: string;
-  requiresPremium?: boolean;
 }
 
 const HeroDetail: React.FC<HeroDetailProps> = ({
@@ -30,10 +28,8 @@ const HeroDetail: React.FC<HeroDetailProps> = ({
   onWatch,
   onDownload,
   primaryColor = "#E50914", // orange
-  requiresPremium = false,
 }) => {
   const { user } = useAuth();
-  const { checkAuth } = useAuthCheck();
   return (
     <section className="relative w-full min-h-[400px] flex flex-col lg:flex-row items-stretch bg-gray-900">
       {/* Background Image with overlay */}

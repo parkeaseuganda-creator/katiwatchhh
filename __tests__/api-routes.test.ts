@@ -68,11 +68,20 @@ describe('MakyPay Complete Route', () => {
     expect(fs.existsSync(routePath)).toBe(true);
   });
 
-  it('validates plan from database, not just client input', () => {
+  it('never takes plan or duration from the client', () => {
     const content = fs.readFileSync(routePath, 'utf-8');
-    // Should query the plans table
-    expect(content).toContain("'plans'");
-    expect(content).toContain('duration_in_days');
+    // Plan/duration come from the transaction's server-recorded plan
+    // (activate_makypay_transaction SQL function), never the request body.
+    expect(content).not.toContain('subscriptionDuration');
+    expect(content).not.toContain('subscriptionPlan');
+    expect(content).toContain('activateMakyPayTransaction');
+  });
+
+  it('requires a verified session and checks transaction ownership', () => {
+    const content = fs.readFileSync(routePath, 'utf-8');
+    expect(content).toContain('getRequestUser');
+    expect(content).toContain('401');
+    expect(content).toMatch(/txRecord\.user_id\s*!==\s*user\.id/);
   });
 
   it('uses supabaseAdmin for server-side operations', () => {

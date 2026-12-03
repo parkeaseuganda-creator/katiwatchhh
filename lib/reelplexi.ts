@@ -1,4 +1,3 @@
-import { Movie, Series, Genre, EpisodeWithSeason, Season, Episode } from './supabase';
 
 const REELPLEXI_API_KEY = (process.env.REELPLEXI_API_KEY || process.env.NEXT_PUBLIC_REELPLEXI_API_KEY || '').replace(/[^\x20-\x7E]/g, '').trim();
 const isServer = typeof window === 'undefined';

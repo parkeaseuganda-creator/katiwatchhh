@@ -17,7 +17,6 @@ export async function GET(request: NextRequest) {
 
   try {
     const results: any[] = [];
-    const lowerQuery = query.toLowerCase();
 
     // Search movies
     if (filter === 'all' || filter === 'movies') {

@@ -3,73 +3,71 @@ import {
   getReelplexiMovieDownloadUrl,
   getReelplexiEpisodeDownloadUrl,
 } from '@/lib/reelplexi';
+import { getRequestUser } from '@/lib/server-auth';
+import { getSubscriptionAccess } from '@/lib/subscription-access';
 
 /**
- * Download route that fetches a presigned download URL from the backend
- * and redirects the user to it.
+ * GET /api/download?type=movie&id=<movieId>
+ * GET /api/download?type=episode&id=<seriesId>&season=<n>&episode=<m>
+ * Auth: Authorization: Bearer <supabase access token>
  *
- * This relies on the Reelplexi backend properly signing the URL with Wasabi keys
- * so that the resulting S3 URL contains the `response-content-disposition=attachment`
- * query parameter. When the browser follows the redirect to that signed URL, Wasabi
- * forces the download.
+ * Returns { url }: a presigned Wasabi URL (signed by Reelplexi with
+ * response-content-disposition=attachment, so opening it downloads the file).
  *
- * Two modes:
- *
- * 1. Direct redirect (url already known):
- *    ?url=<signed-url>
- *    Redirects to the provided URL.
- *
- * 2. Reelplexi lookup:
- *    ?id=<id>&type=movie|episode&season=<n>&episode=<n>
- *    Resolves the dedicated download URL from Reelplexi server-side, then redirects.
+ * Only signed-in users with an active subscription whose plan allows
+ * downloads get a URL. The browser fetches it first and then opens it, so
+ * there is no open redirect and no unauthenticated link to share around.
  */
 export async function GET(req: NextRequest) {
-  const url = req.nextUrl.searchParams.get('url');
-
-  // Mode 1: Direct redirect — url is already known
-  if (url) {
-    return NextResponse.redirect(url);
+  const user = await getRequestUser(req);
+  if (!user) {
+    return NextResponse.json({ error: 'Please sign in to download.' }, { status: 401 });
   }
 
-  // Mode 2: Resolve URL from Reelplexi server-side
-  const id = req.nextUrl.searchParams.get('id');
-  const type = req.nextUrl.searchParams.get('type') || 'movie';
-  const season = req.nextUrl.searchParams.get('season');
-  const episode = req.nextUrl.searchParams.get('episode');
+  const access = await getSubscriptionAccess(user.id, true);
+  if (!access.allowDownloads) {
+    return NextResponse.json(
+      {
+        error: access.active
+          ? 'Your plan does not include downloads. Upgrade to download.'
+          : 'Downloads need an active subscription.',
+        requireDownloadPlan: true,
+      },
+      { status: 403 }
+    );
+  }
 
-  if (!id) {
-    return NextResponse.json({ error: 'Either url or id is required' }, { status: 400 });
+  const params = req.nextUrl.searchParams;
+  const id = params.get('id');
+  const type = params.get('type') || 'movie';
+
+  if (!id || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) {
+    return NextResponse.json({ error: 'A valid id is required' }, { status: 400 });
   }
 
   try {
-    let resolvedUrl: string | null = null;
+    let url: string | null = null;
 
     if (type === 'movie') {
-      try {
-        resolvedUrl = await getReelplexiMovieDownloadUrl(id);
-      } catch (e: any) {
-        return NextResponse.json({ error: 'Failed to get movie download url', details: e.message }, { status: 500 });
+      url = await getReelplexiMovieDownloadUrl(id);
+    } else if (type === 'episode') {
+      const season = Number.parseInt(params.get('season') || '', 10);
+      const episode = Number.parseInt(params.get('episode') || '', 10);
+      if (!Number.isFinite(season) || !Number.isFinite(episode)) {
+        return NextResponse.json({ error: 'season and episode are required' }, { status: 400 });
       }
-    } else if (type === 'episode' && season && episode) {
-      try {
-        resolvedUrl = await getReelplexiEpisodeDownloadUrl(
-          id,
-          parseInt(season, 10),
-          parseInt(episode, 10)
-        );
-      } catch (e: any) {
-         return NextResponse.json({ error: 'Failed to get episode download url', details: e.message }, { status: 500 });
-      }
+      url = await getReelplexiEpisodeDownloadUrl(id, season, episode);
+    } else {
+      return NextResponse.json({ error: 'type must be "movie" or "episode"' }, { status: 400 });
     }
 
-    if (!resolvedUrl) {
-      return NextResponse.json({ error: 'Download URL not available, resolvedUrl was null' }, { status: 404 });
+    if (!url) {
+      return NextResponse.json({ error: 'Download not available for this title' }, { status: 404 });
     }
 
-    // Redirect the browser directly to the Wasabi presigned URL.
-    return NextResponse.redirect(resolvedUrl);
-  } catch (error: any) {
+    return NextResponse.json({ url }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch (error) {
     console.error('[Download API] Reelplexi lookup error:', error);
-    return NextResponse.json({ error: 'Failed to resolve download URL', details: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Could not prepare the download. Please try again.' }, { status: 500 });
   }
 }

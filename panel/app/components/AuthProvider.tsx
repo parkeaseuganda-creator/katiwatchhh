@@ -20,7 +20,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const resetTimeout = () => {
       clearTimeout(timeoutId);
       timeoutId = setTimeout(async () => {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: "local" });
         router.push("/login?reason=timeout");
       }, 1800000);
     };
@@ -66,7 +66,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (!adminData) {
           // Force logout for non-admins
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: "local" });
           
           // Clear all cookies forcefully to destroy the main app's session token too
           document.cookie.split(";").forEach((c) => {

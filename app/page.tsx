@@ -6,18 +6,17 @@ import Link from "next/link";
 import Image from "next/image";
 
 import { Button } from "@/components/ui/button";
-import { Play, Info, Plus, Star, Calendar, Mic, ChevronRight, Heart, Search, X } from "lucide-react";
+import { Play, Calendar, Mic, ChevronRight, Search, X } from "lucide-react";
 import { Swiper, SwiperSlide } from "swiper/react";
 import { Navigation } from "swiper/modules";
 import "swiper/css";
 import "swiper/css/navigation";
 import { NetflixCard } from "@/components/NetflixCard";
 import { FullPageSpinner } from "@/components/LoadingSpinner";
-import { getVJContent, getMovieById, getSeriesById, getMovies, getSeries, getGenreRowsForHome, searchMovies, searchSeries, getRegions } from "@/lib/api";
+import { getVJContent, getMovieById, getSeriesById, getSeries, getGenreRowsForHome, searchMovies, searchSeries, getRegions } from "@/lib/api";
 import { Movie, Series } from "@/lib/supabase";
 import { useAuthCheck } from "@/components/AuthRequiredModal";
 import AuthRequiredModal from "@/components/AuthRequiredModal";
-import { useUserPreferences } from "@/lib/hooks/useUserPreferences";
 
 type VJContent = (Movie | Series) & {
   type: 'movie' | 'series';

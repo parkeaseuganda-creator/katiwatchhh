@@ -10,6 +10,7 @@ import WhatsAppFloat from "../components/WhatsAppFloat";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import Script from "next/script";
 import NotificationPrompt from "@/components/NotificationPrompt";
+import ReferralCapture from "@/components/ReferralCapture";
 
 const roboto = Roboto({
   weight: ['100', '300', '400', '500', '700', '900'],
@@ -276,6 +277,7 @@ export default function RootLayout({
             <ConditionalLayout>{children}</ConditionalLayout>
             <WhatsAppFloat />
             <NotificationPrompt />
+            <ReferralCapture />
           </AuthProvider>
         </ErrorBoundary>
       </body>

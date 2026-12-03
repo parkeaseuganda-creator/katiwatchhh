@@ -7,7 +7,17 @@ if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error('Missing Supabase environment variables')
 }
 
-export const supabase = createBrowserClient(supabaseUrl, supabaseAnonKey)
+// These match the @supabase/ssr defaults; they are spelled out so nobody
+// switches them off by accident (turning off autoRefreshToken logs users out
+// when the access token expires).
+export const supabase = createBrowserClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    flowType: 'pkce',
+    detectSessionInUrl: true,
+    autoRefreshToken: true,
+    persistSession: true,
+  },
+})
 
 // Database Types
 export interface Genre {
@@ -92,14 +102,6 @@ export interface VJ {
   id: string
   name: string
   // Add other VJ fields as needed
-}
-
-export interface Subscription {
-  id: number
-  user_id: string
-  plan: string
-  payment_method: string
-  subscribed_at: string
 }
 
 export interface SubscriptionPlan {

@@ -1,8 +1,8 @@
 import Link from "next/link";
 import Image from "next/image";
 import { Movie, Series } from "@/lib/supabase";
-import { Play, Star, Crown } from "lucide-react";
-import React, { useState } from "react";
+import { Star, Crown } from "lucide-react";
+import React from "react";
 
 // Streamit-style card component for both movies and series
 type TMDBGenreMovie = {
@@ -31,10 +31,6 @@ export const NetflixCard = ({ content, type, isNonTranslated = false, variant = 
     return `/${type === "movie" ? "movies" : "series"}/${content.id}`;
   };
 
-  const handleClick = (e: React.MouseEvent) => {
-    // If we need specialized click handling for cinematic variant in the future, it goes here.
-  };
-
   const getRating = () => {
     if ('rating' in content && typeof content.rating === 'number') {
       return content.rating.toFixed(1);
@@ -46,7 +42,7 @@ export const NetflixCard = ({ content, type, isNonTranslated = false, variant = 
   const vjName: string | null = ('vjs' in content && (content.vjs as any)?.name) ? (content.vjs as any).name : null;
 
   return (
-    <Link href={getHref()} onClick={handleClick} className={`group block ${variant === 'cinematic' ? 'relative transition-transform duration-300 hover:scale-105' : ''}`}>
+    <Link href={getHref()} className={`group block ${variant === 'cinematic' ? 'relative transition-transform duration-300 hover:scale-105' : ''}`}>
       <div className={`relative pt-[150%] rounded-md overflow-hidden bg-gray-900 ${
         variant === 'cinematic' 
           ? 'shadow-lg group-hover:shadow-[0_0_25px_rgba(229,9,20,0.5)] transition-all duration-300 ring-1 ring-white/10 group-hover:ring-[#E50914]/50'

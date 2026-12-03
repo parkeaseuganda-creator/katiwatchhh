@@ -14,11 +14,7 @@ interface VideoPlayerProps {
   src: string;
   title?: string;
   poster?: string;
-  onError?: (error: any) => void;
-  onLoad?: () => void;
   onEnded?: () => void;
-  subscriptionPlan?: string | null;
-  isPremiumContent?: boolean;
   // Episodes overlay props
   episodes?: EpisodeWithSeason[];
   currentEpisodeIndex?: number;
@@ -32,11 +28,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   src,
   title,
   poster,
-  onError,
-  onLoad,
   onEnded,
-  subscriptionPlan,
-  isPremiumContent = false,
   episodes = [],
   currentEpisodeIndex = -1,
   onEpisodeSelect,
@@ -71,7 +63,6 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     <ArtPlayer
       key={`artplayer-${src}`}
       url={src}
-      title={title}
       poster={poster}
       onEnded={stableOnEnded}
       className="w-full h-full"

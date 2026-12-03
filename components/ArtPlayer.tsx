@@ -4,13 +4,11 @@ import { useEffect, useRef, useState } from "react"
 import Artplayer from "artplayer"
 import { isIOSDevice, canStreamMKV } from "@/lib/device-utils"
 import { EpisodeWithSeason } from '@/lib/supabase'
-import { useAuth } from './AuthProvider'
 import { useAuthCheck } from './AuthRequiredModal'
 
 interface ArtPlayerProps {
   url: string
   poster?: string
-  title?: string
   className?: string
   onEnded?: () => void
   // Episodes overlay props
@@ -22,7 +20,7 @@ interface ArtPlayerProps {
   onTimeUpdate?: (currentTime: number, duration: number) => void
 }
 
-export function ArtPlayer({ url, poster, title, className, onEnded, episodes = [], currentEpisodeIndex = -1, onEpisodeSelect, contentType, initialTime, onTimeUpdate }: ArtPlayerProps) {
+export function ArtPlayer({ url, poster, className, onEnded, episodes = [], currentEpisodeIndex = -1, onEpisodeSelect, contentType, initialTime, onTimeUpdate }: ArtPlayerProps) {
   const artRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<Artplayer | null>(null)
   const [authenticatedUrl, setAuthenticatedUrl] = useState<string | null>(null)
@@ -30,7 +28,6 @@ export function ArtPlayer({ url, poster, title, className, onEnded, episodes = [
   const [formatError, setFormatError] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
   const blobUrlRef = useRef<string | null>(null)
-  const [isPlaying, setIsPlaying] = useState(false)
   const [showEpisodesOverlay, setShowEpisodesOverlay] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
 
@@ -196,7 +193,7 @@ export function ArtPlayer({ url, poster, title, className, onEnded, episodes = [
     })
 
     // Add error handling
-    art.on('error', (error) => {
+    art.on('error', () => {
       console.error('ArtPlayer playback error')
     })
 
@@ -298,7 +295,6 @@ export function ArtPlayer({ url, poster, title, className, onEnded, episodes = [
 
     // Handle play/pause events for scroll and rotation management
     art.on('play', () => {
-      setIsPlaying(true)
       // Note: We don't auto-rotate on play anymore since that can be intrusive
       // Auto-rotation is now only triggered by fullscreen events
       if (typeof window !== 'undefined') {
@@ -308,7 +304,6 @@ export function ArtPlayer({ url, poster, title, className, onEnded, episodes = [
     })
 
     art.on('pause', () => {
-      setIsPlaying(false)
       // Restore scroll when paused, but don't unlock orientation
       // Let fullscreen events handle orientation management
       if (typeof window !== 'undefined') {
@@ -317,7 +312,6 @@ export function ArtPlayer({ url, poster, title, className, onEnded, episodes = [
     })
 
     art.on('destroy', () => {
-      setIsPlaying(false)
       // Restore scroll and unlock orientation when player is destroyed
       if (typeof window !== 'undefined') {
         document.body.style.overflow = 'auto'

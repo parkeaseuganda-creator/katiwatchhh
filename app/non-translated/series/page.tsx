@@ -1,9 +1,4 @@
-import { Search } from "lucide-react";
-import Image from "next/image";
-import Link from "next/link";
-import { Button } from "@/components/ui/button";
 import { fetchFromTMDBWithCache } from '@/lib/tmdb';
-import type { TMDBTVShow } from '@/lib/types/tmdb';
 import { Suspense } from 'react';
 
 // Server-side function to fetch series with pagination

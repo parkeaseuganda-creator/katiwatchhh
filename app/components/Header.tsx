@@ -1,12 +1,12 @@
 "use client";
 import Link from "next/link";
 import Image from "next/image";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import { setRedirectCookie } from "@/lib/utils";
 // signOut is now used from useAuth() directly
-import { Bell, Send, LogOut, User, Crown } from "lucide-react";
+import { Bell, Send, LogOut, User, Crown, Gift } from "lucide-react";
 
 const leftNavItems: { href: string; label: React.ReactNode }[] = [
   { href: "/", label: "Home" },
@@ -25,7 +25,6 @@ export default function Header() {
 
   const { user, loading, isPremium, signOut } = useAuth();
   const isActive = (href: string) => pathname === href;
-  const router = useRouter();
 
   const handleSignOut = async () => {
     setShowUserMenu(false);
@@ -161,6 +160,10 @@ export default function Header() {
                           className="flex items-center gap-3 px-4 py-2.5 text-sm text-gray-300 hover:text-white hover:bg-white/5 transition-colors">
                           <User className="w-4 h-4" /> My Profile
                         </Link>
+                        <Link href="/referral" onClick={() => setShowUserMenu(false)}
+                          className="flex items-center gap-3 px-4 py-2.5 text-sm text-gray-300 hover:text-white hover:bg-white/5 transition-colors">
+                          <Gift className="w-4 h-4 text-[#E50914]" /> Share &amp; Watch Free
+                        </Link>
                         {!isPremium && (
                           <Link href="/payment" onClick={() => setShowUserMenu(false)}
                             className="flex items-center gap-3 px-4 py-2.5 text-sm text-yellow-400 hover:text-yellow-300 hover:bg-yellow-500/5 transition-colors">
@@ -220,6 +223,10 @@ export default function Header() {
                       <Link href="/profile" onClick={() => setShowUserMenu(false)}
                         className="flex items-center gap-3 px-4 py-2.5 text-sm text-gray-300 hover:text-white hover:bg-white/5 transition-colors">
                         <User className="w-4 h-4" /> My Profile
+                      </Link>
+                      <Link href="/referral" onClick={() => setShowUserMenu(false)}
+                        className="flex items-center gap-3 px-4 py-2.5 text-sm text-gray-300 hover:text-white hover:bg-white/5 transition-colors">
+                        <Gift className="w-4 h-4 text-[#E50914]" /> Share &amp; Watch Free
                       </Link>
                       {!isPremium && (
                         <Link href="/payment" onClick={() => setShowUserMenu(false)}

@@ -8,7 +8,6 @@ import { FullPageSpinner } from "@/components/LoadingSpinner";
 import { ArrowLeft } from "lucide-react";
 import HeroDetail from "@/components/HeroDetail";
 import AuthGuard from "@/components/AuthGuard";
-import { useAuth } from "@/components/AuthProvider";
 
 import { getTMDBTVDetails, getSimilarTV } from '@/lib/tmdb-fetchers';
 import type { TMDBTVDetails, TMDBTVShow, TMDBGenre, TMDBSeason, TMDBEpisode } from '@/lib/types/tmdb';
@@ -100,7 +99,6 @@ export default function NonTranslatedSeriesDetailsPage() {
   const [episodeSearch, setEpisodeSearch] = useState("");
   const [isAnime, setIsAnime] = useState<boolean>(false);
   const [streamType, setStreamType] = useState<"sub" | "dub">("sub");
-  const { user } = useAuth();
 
   const blockPopups = () => {
     window.open = function () {

@@ -1,8 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { Share2, X, Check } from "lucide-react";
+import Link from "next/link";
+import { Share2, X, Check, Gift } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useReferral } from "@/lib/hooks/useReferral";
+import { REFERRAL_REWARD, withReferralCode } from "@/lib/referral-config";
 
 interface ShareButtonProps {
   title: string;
@@ -15,7 +18,12 @@ export function ShareButton({ title, url, className = "", variant = "icon" }: Sh
   const [showModal, setShowModal] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const shareUrl = url || (typeof window !== 'undefined' ? window.location.href : '');
+  const { referral } = useReferral();
+
+  // Signed-in users share their personal link: every new person who opens it
+  // earns them free watches (see /referral).
+  const baseUrl = url || (typeof window !== 'undefined' ? window.location.href : '');
+  const shareUrl = withReferralCode(baseUrl, referral?.code);
 
   const handleShare = () => {
     // Check if Web Share API is available (mobile devices)
@@ -83,6 +91,19 @@ export function ShareButton({ title, url, className = "", variant = "icon" }: Sh
                   <X className="w-6 h-6" />
                 </button>
               </div>
+
+              {referral ? (
+                <Link
+                  href="/referral"
+                  className="mb-4 flex items-start gap-3 rounded-lg border border-[#E50914]/30 bg-[#E50914]/10 p-3 text-sm text-gray-200 hover:bg-[#E50914]/15"
+                >
+                  <Gift className="mt-0.5 h-4 w-4 flex-shrink-0 text-[#E50914]" />
+                  <span>
+                    Every new friend who opens your link earns you{' '}
+                    <b>{REFERRAL_REWARD.movieCreditsPerShare} free movie + {REFERRAL_REWARD.episodeCreditsPerShare} free episodes</b>.
+                  </span>
+                </Link>
+              ) : null}
 
               {/* Copy Link */}
               <div className="mb-6">

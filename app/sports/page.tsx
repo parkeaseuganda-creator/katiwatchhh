@@ -1,5 +1,5 @@
 "use client";
-import { Search, Tv, Play, X, Radio } from "lucide-react";
+import { Search, Tv, X, Radio } from "lucide-react";
 import { useEffect, useState, useCallback } from "react";
 import Image from "next/image";
 import { ModernSearchBar } from "@/components/ModernSearchBar";

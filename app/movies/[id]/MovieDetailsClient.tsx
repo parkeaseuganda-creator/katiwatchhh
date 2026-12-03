@@ -4,18 +4,18 @@ import React, { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import { useAuth } from "@/components/AuthProvider";
-import { MovieWithVJ, SeriesWithVJ } from "@/lib/supabase";
+import { MovieWithVJ } from "@/lib/supabase";
 import AuthRequiredModal, { useAuthCheck } from "@/components/AuthRequiredModal";
 import { IOSDownloadModal } from "@/components/IOSDownloadModal";
 import { FullPageSpinner } from "@/components/LoadingSpinner";
 import { Button } from "@/components/ui/button";
 import { NetflixCard } from "@/components/NetflixCard";
-import { canUserDownload } from "@/lib/subscriptions";
 import VideoPlayer from "@/components/VideoPlayer";
 import { MovieCast } from "@/components/MovieCast";
-import { StreamitHoverCard } from "@/components/StreamitHoverCard";
 import { Play, Download, Check, ThumbsUp, Share2 } from "lucide-react";
 import { useUserPreferences } from "@/lib/hooks/useUserPreferences";
+import FreeWatchModal from "@/components/FreeWatchModal";
+import type { FreeWatchBalance } from "@/lib/referral-config";
 
 export default function MovieDetailsClient() {
   const params = useParams();
@@ -36,6 +36,10 @@ export default function MovieDetailsClient() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authAction, setAuthAction] = useState<"play" | "download">("play");
   const [activeTab, setActiveTab] = useState<"more" | "cast">("more");
+  // Premium movie, no subscription: offer a free watch (earned by sharing)
+  const [freeWatchBalance, setFreeWatchBalance] = useState<FreeWatchBalance | null>(null);
+  const [showFreeWatch, setShowFreeWatch] = useState(false);
+  const [unlockedFree, setUnlockedFree] = useState(false);
 
   const { watchHistory, addToWatchlist, removeFromWatchlist, isInWatchlist, updateWatchProgress } = useUserPreferences();
   const progress = movie ? watchHistory[movie.id] : null;
@@ -43,7 +47,7 @@ export default function MovieDetailsClient() {
   const isWatchlisted = movie ? isInWatchlist(movie.id) : false;
 
   const dataFetchedRef = React.useRef<string | null>(null);
-  const hasRights = movie ? checkAuth(movie.premium).allowed : false;
+  const hasRights = movie ? (checkAuth(movie.premium).allowed || (unlockedFree && !!user)) : false;
 
   useEffect(() => {
     async function fetchData() {
@@ -91,22 +95,27 @@ export default function MovieDetailsClient() {
   const handleWatchClick = async () => {
     if (!hasRights) {
       const r = checkAuth(movie?.premium ?? false);
-      if (r.reason === "auth_required") { setAuthAction("play"); setShowAuthModal(true); }
-      else router.push("/payment");
-      return;
+      if (r.reason === "auth_required" || r.reason === "loading") { setAuthAction("play"); setShowAuthModal(true); return; }
+      // premium_required: the server decides (it may already be unlocked with a free watch)
     }
 
     // Fetch stream url here so video player only mounts after tapping "Watch Now"
     if (!streamUrl && movie) {
       try {
         const api = await import("@/lib/api");
-        const streamData = await api.getMovieStream(movie.id);
-        if (streamData?.video_url) {
-          setStreamUrl(streamData.video_url);
+        const stream = await api.requestStream("movie", movie.id);
+        if (stream.ok) {
+          setStreamUrl(stream.url);
+          if (stream.accessVia === "free_watch") setUnlockedFree(true);
           // Scroll to player after a short delay to ensure it's mounted
           setTimeout(() => {
             window.scrollTo({ top: 0, behavior: "smooth" });
           }, 100);
+        } else if (stream.reason === "premium_required") {
+          setFreeWatchBalance(stream.freeWatch ?? null);
+          setShowFreeWatch(true);
+        } else if (stream.reason === "auth_required") {
+          setAuthAction("play"); setShowAuthModal(true);
         }
       } catch (err) {
         console.error("Failed to load stream", err);
@@ -117,17 +126,39 @@ export default function MovieDetailsClient() {
     }
   };
 
+  const handleUseFreeWatch = async (): Promise<string | null> => {
+    if (!movie) return null;
+    const api = await import("@/lib/api");
+    const redeem = await api.redeemFreeWatch("movie", movie.id);
+    if (!redeem.ok) {
+      if (redeem.balance) setFreeWatchBalance(redeem.balance);
+      return redeem.message || "Could not use your free watch. Please try again.";
+    }
+    const stream = await api.requestStream("movie", movie.id);
+    if (!stream.ok) return stream.message || "Unlocked, but the video could not be loaded. Please try again.";
+    setUnlockedFree(true);
+    setShowFreeWatch(false);
+    setStreamUrl(stream.url);
+    setTimeout(() => window.scrollTo({ top: 0, behavior: "smooth" }), 100);
+    return null;
+  };
+
   const handleDownload = async () => {
+    if (!movie) return;
     if (!user?.id) { setAuthAction("download"); setShowAuthModal(true); return; }
-    if (movie?.premium && !isPremium) { router.push("/payment"); return; }
-    const allowed = await canUserDownload(user.id);
-    if (!allowed) { router.push("/payment"); return; }
-    
-    // Show iOS/Android download modal
-    const clean = movie?.title?.replace(/[^a-zA-Z0-9\s\-_.]/g, "").trim() || "video";
-    const filename = clean + ".mp4";
-    const proxyUrl = `/api/download?id=${movie?.id}&type=movie&filename=${encodeURIComponent(filename)}`;
-    setIOSDownloadInfo({ url: proxyUrl, filename });
+
+    // The server checks the subscription + plan download permission.
+    const api = await import("@/lib/api");
+    const result = await api.requestDownloadUrl({ type: "movie", id: movie.id });
+    if (!result.ok) {
+      if (result.reason === "auth_required") { setAuthAction("download"); setShowAuthModal(true); }
+      else if (result.reason === "upgrade_required") router.push("/payment");
+      else alert(result.message || "Could not prepare the download. Please try again.");
+      return;
+    }
+
+    const clean = movie.title?.replace(/[^a-zA-Z0-9\s\-_.]/g, "").trim() || "video";
+    setIOSDownloadInfo({ url: result.url, filename: clean + ".mp4" });
     setShowIOSDownloadModal(true);
   };
 
@@ -167,7 +198,6 @@ export default function MovieDetailsClient() {
           <VideoPlayer
             src={streamUrl}
             title={movie.title}
-            isPremiumContent={movie.premium}
             poster={coverImage}
             initialTime={initialTime}
             onTimeUpdate={handleTimeUpdate}
@@ -312,6 +342,15 @@ export default function MovieDetailsClient() {
         onClose={() => setShowAuthModal(false)}
         action={authAction}
         requirePremium={authAction === 'download'}
+      />
+
+      <FreeWatchModal
+        isOpen={showFreeWatch}
+        type="movie"
+        balance={freeWatchBalance}
+        title={movie.title}
+        onUnlock={handleUseFreeWatch}
+        onClose={() => setShowFreeWatch(false)}
       />
 
       <IOSDownloadModal

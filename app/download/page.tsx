@@ -54,10 +54,9 @@ const desktopSteps = [
 
 
 export default function DownloadPage() {
-  const { installState, isIOS, isStandalone, canInstall, promptInstall } = useInstallPrompt();
+  const { installState, isStandalone, canInstall, promptInstall } = useInstallPrompt();
   const { permission, promptForNotifications, isInitialized } = useOneSignal();
 
-  const [platform, setPlatform] = useState<Platform>('unknown');
   const [activeTab, setActiveTab] = useState<'android' | 'ios' | 'desktop'>('android');
   const [notifRequesting, setNotifRequesting] = useState(false);
   const [notifSuccess, setNotifSuccess] = useState(false);
@@ -66,7 +65,6 @@ export default function DownloadPage() {
 
   useEffect(() => {
     const p = detectPlatform();
-    setPlatform(p);
     if (p === 'ios') setActiveTab('ios');
     else if (p === 'desktop') setActiveTab('desktop');
     else setActiveTab('android');
@@ -345,7 +343,7 @@ export default function DownloadPage() {
               >
                 <span className="text-2xl flex-shrink-0">⚠️</span>
                 <p className="text-amber-300 text-sm leading-snug">
-                  <strong>Must use Safari.</strong> Chrome and other browsers on iOS don't support installing apps.
+                  <strong>Must use Safari.</strong> Chrome and other browsers on iOS don&apos;t support installing apps.
                 </p>
               </div>
 
@@ -483,7 +481,6 @@ export default function DownloadPage() {
                   rel="noopener noreferrer"
                   className="flex items-center gap-2 text-sm text-gray-400 hover:text-white transition-colors"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src="/whatsapp-brands-solid-full.svg" alt="WhatsApp" className="w-5 h-5" />
                   WhatsApp
                 </a>

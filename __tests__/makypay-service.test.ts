@@ -89,17 +89,6 @@ function mockFetchSuccess(data: any) {
   });
 }
 
-function mockFetchError(status: number, data: any) {
-  const jsonStr = JSON.stringify(data);
-  return vi.fn().mockResolvedValue({
-    ok: false,
-    status,
-    statusText: 'Error',
-    text: () => Promise.resolve(jsonStr),
-    json: () => Promise.resolve(data),
-  });
-}
-
 // ─── Phone Formatting (Service Layer) ───────────────────────────────────────
 
 describe('MakyPayService.formatPhoneNumber', () => {
@@ -515,7 +504,7 @@ describe('MakyPayService.checkTransactionStatus', () => {
 
 describe('Error handling', () => {
   it('throws MakyPayException on HTTP error from getBalance', async () => {
-    const { MakyPayService, MakyPayException } = await loadServiceWithEnv({
+    const { MakyPayService } = await loadServiceWithEnv({
       MAKYPAY_BASE64_AUTH: 'dGVzdDp0ZXN0',
     });
 

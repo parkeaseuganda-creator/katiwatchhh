@@ -1,13 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import * as Reelplexi from '@/lib/reelplexi';
+import { getSubscriptionAccess } from '@/lib/subscription-access';
+import { getRequestUser } from '@/lib/server-auth';
+import { episodeKey, parseEpisodeKey } from '@/lib/referral-config';
+import { getFreeWatchBalance, hasFreeUnlock } from '@/lib/referral-server';
 
 /**
  * Secure Video URL Endpoint using Reelplexi
- * 
- * Returns the video URL for a given content ID, but ONLY after verifying:
+ *
+ * GET /api/get-video-url?type=movie&id=<movieId>
+ * GET /api/get-video-url?type=episode&id=<seriesId>:season:<n>:episode:<m>
+ * Auth: Authorization: Bearer <supabase access token>
+ *
+ * Returns the video URL ONLY after verifying:
  * 1. User is authenticated (valid Supabase session)
- * 2. User has access (premium check for premium content)
+ * 2. For premium content: an active subscription OR a free-watch unlock
+ *    earned through the referral program.
+ *
+ * 403 responses include the user's free-watch balance so the player can
+ * offer "Use a free watch" instead of just "Subscribe".
  */
 export async function GET(request: NextRequest) {
   try {
@@ -22,7 +33,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (!['movie', 'episode'].includes(contentType)) {
+    if (contentType !== 'movie' && contentType !== 'episode') {
       return NextResponse.json(
         { error: 'Type must be "movie" or "episode"' },
         { status: 400 }
@@ -30,110 +41,75 @@ export async function GET(request: NextRequest) {
     }
 
     // --- Auth validation ---
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const user = await getRequestUser(request);
+    if (!user) {
       return NextResponse.json(
         { error: 'Authentication required' },
         { status: 401 }
       );
     }
 
-    const token = authHeader.replace('Bearer ', '');
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-    
-    // Create a client authenticated as the requesting user
-    const supabaseUser = createClient(supabaseUrl, supabaseAnonKey, {
-      global: { headers: { Authorization: `Bearer ${token}` } }
-    });
-
-    const { data: { user }, error: authError } = await supabaseUser.auth.getUser(token);
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Invalid or expired session' },
-        { status: 401 }
-      );
-    }
-
+    // --- Content metadata (premium flag) ---
     let isPremiumContent = false;
     let trailerUrl: string | null = null;
-    let streamUrl: string | null = null;
+    let fallbackVideoUrl: string | null = null;
+    let unlockKey: string;
+    let episodeRef: { seriesId: string; season: number; episode: number } | null = null;
 
     if (contentType === 'movie') {
       const movie = await Reelplexi.getReelplexiMovieById(contentId);
-
       if (!movie) {
-        return NextResponse.json(
-          { error: 'Content not found' },
-          { status: 404 }
-        );
+        return NextResponse.json({ error: 'Content not found' }, { status: 404 });
       }
-
-      isPremiumContent = movie.premium;
+      isPremiumContent = !!movie.premium;
       trailerUrl = movie.trailer_url || null;
-
-      // Reelplexi provides a secure proxy or stream URL
-      const streamData = await Reelplexi.getReelplexiMovieStream(contentId);
-      if (streamData && streamData.stream_url) {
-        streamUrl = streamData.stream_url;
-      } else if (movie.video_url) {
-        streamUrl = movie.video_url; // fallback to the one in metadata
-      }
+      fallbackVideoUrl = movie.video_url || null;
+      unlockKey = contentId;
     } else {
-      // Episode (id format: seriesId:season:X:episode:Y)
-      const parts = contentId.split(':');
-      if (parts.length < 5) {
+      episodeRef = parseEpisodeKey(contentId);
+      if (!episodeRef) {
         return NextResponse.json({ error: 'Invalid episode ID format' }, { status: 400 });
       }
-      const seriesId = parts[0];
-      const seasonNum = parseInt(parts[2], 10);
-      const episodeNum = parseInt(parts[4], 10);
-
-      const episodes = await Reelplexi.getReelplexiEpisodes(seriesId, seasonNum);
-      const episode = episodes.find((ep: any) => ep.episode_number === episodeNum);
-
+      const episodes = await Reelplexi.getReelplexiEpisodes(episodeRef.seriesId, episodeRef.season);
+      const episode = episodes.find((ep: any) => ep.episode_number === episodeRef!.episode);
       if (!episode) {
-        return NextResponse.json(
-          { error: 'Episode not found' },
-          { status: 404 }
-        );
+        return NextResponse.json({ error: 'Episode not found' }, { status: 404 });
       }
-
-      isPremiumContent = episode.premium;
-
-      const streamData = await Reelplexi.getReelplexiEpisodeStream(seriesId, seasonNum, episodeNum);
-      if (streamData && streamData.stream_url) {
-        streamUrl = streamData.stream_url;
-      } else if (episode.video_url) {
-        streamUrl = episode.video_url;
-      }
+      isPremiumContent = !!episode.premium;
+      fallbackVideoUrl = episode.video_url || null;
+      unlockKey = episodeKey(episodeRef.seriesId, episodeRef.season, episodeRef.episode);
     }
 
-    // --- Premium access check ---
+    // --- Premium access check (BEFORE we ever fetch a stream URL) ---
+    let accessVia: 'free_content' | 'subscription' | 'free_watch' = 'free_content';
+
     if (isPremiumContent) {
-      // Create admin client to check subscription securely
-      const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-      if (!serviceRoleKey) {
-        return NextResponse.json({ error: 'Server configuration error' }, { status: 500 });
-      }
-      const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
-
-      const { data: profile } = await supabaseAdmin
-        .from('profiles')
-        .select('subscription, subscription_expiry_date')
-        .eq('id', user.id)
-        .single();
-
-      const hasSubscription = profile?.subscription && profile.subscription !== 'free';
-      const isNotExpired = profile?.subscription_expiry_date &&
-                          new Date(typeof profile.subscription_expiry_date === "string" ? profile.subscription_expiry_date.replace(/ /g, "T") : profile.subscription_expiry_date) > new Date();
-
-      if (!hasSubscription || !isNotExpired) {
+      if ((await getSubscriptionAccess(user.id)).active) {
+        accessVia = 'subscription';
+      } else if (await hasFreeUnlock(user.id, contentType, unlockKey)) {
+        accessVia = 'free_watch';
+      } else {
+        const freeWatch = await getFreeWatchBalance(user.id);
         return NextResponse.json(
-          { error: 'Premium subscription required', requirePremium: true },
+          {
+            error: 'Premium subscription required',
+            requirePremium: true,
+            freeWatch,
+            unlock: { type: contentType, id: unlockKey },
+          },
           { status: 403 }
         );
       }
+    }
+
+    // --- Stream URL ---
+    let streamUrl: string | null = null;
+    if (contentType === 'movie') {
+      const streamData = await Reelplexi.getReelplexiMovieStream(contentId);
+      streamUrl = streamData?.stream_url || fallbackVideoUrl;
+    } else if (episodeRef) {
+      const streamData = await Reelplexi.getReelplexiEpisodeStream(episodeRef.seriesId, episodeRef.season, episodeRef.episode);
+      streamUrl = streamData?.stream_url || fallbackVideoUrl;
     }
 
     if (!streamUrl) {
@@ -143,12 +119,15 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Return the stream URL provided by Reelplexi directly (it's already proxied and secure)
-    return NextResponse.json({
-      streamUrl: streamUrl,
-      trailerUrl: trailerUrl,
-      isPremium: isPremiumContent,
-    });
+    return NextResponse.json(
+      {
+        streamUrl,
+        trailerUrl,
+        isPremium: isPremiumContent,
+        accessVia,
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
 
   } catch (error) {
     console.error('get-video-url: Internal error:', error);

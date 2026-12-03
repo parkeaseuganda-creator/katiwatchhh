@@ -3,12 +3,7 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
-import Link from "next/link";
-import { 
-  Search, Film, Tv, Download, ChevronLeft, ChevronRight, 
-  X, Star, Calendar, Loader2, ArrowLeft, CheckCircle2, 
-  FileText, Sparkles, Filter
-} from "lucide-react";
+import { Search, Film, Download, ChevronLeft, ChevronRight, X, Star, Loader2, ArrowLeft, FileText } from "lucide-react";
 import { 
   getEnglishMovies, 
   searchEnglishMovies, 
@@ -127,7 +122,6 @@ export default function EnglishMoviesPage() {
   const [horrorItems, setHorrorItems] = useState<EnglishItem[]>([]);
   const [dramaItems, setDramaItems] = useState<EnglishItem[]>([]);
 
-  const [loadingInitial, setLoadingInitial] = useState(true);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState("");
@@ -192,7 +186,6 @@ export default function EnglishMoviesPage() {
   // 1. Initial Data Fetching for Rows
   useEffect(() => {
     async function loadInitialData() {
-      setLoadingInitial(true);
       try {
         const [
           trendMov, 
@@ -252,7 +245,6 @@ export default function EnglishMoviesPage() {
       } catch (err) {
         console.error("Error loading English catalog:", err);
       } finally {
-        setLoadingInitial(false);
       }
     }
 

@@ -25,7 +25,6 @@ export default function Pagination({ currentPage, totalPages }: PaginationProps)
   if (totalPages <= 1) return null;
 
   const getVisiblePages = () => {
-    const delta = 2;
     const rangeWithDots = [];
 
     if (totalPages <= 7) {

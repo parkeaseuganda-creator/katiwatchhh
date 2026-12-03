@@ -52,7 +52,6 @@ export default function InstallAppBanner() {
             </button>
 
             <div className="flex items-center gap-3 pr-6">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/logo.jpeg" alt="Katiwatch" className="w-10 h-10 object-cover flex-shrink-0" />
               <div>
                 <p className="text-white font-bold text-sm">katiwatch</p>

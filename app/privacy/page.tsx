@@ -1,18 +1,6 @@
 import { Metadata } from 'next';
 import Link from 'next/link';
-import { 
-  Shield, 
-  Database, 
-  UserCheck, 
-  Lock, 
-  Cookie, 
-  Trash2, 
-  Eye, 
-  Mail, 
-  ArrowLeft,
-  ChevronRight,
-  Sparkles
-} from 'lucide-react';
+import { Database, UserCheck, Lock, Cookie, Trash2, Eye, Mail, ArrowLeft, ChevronRight, Sparkles } from 'lucide-react';
 
 export const metadata: Metadata = {
   title: 'Privacy Statement - Katiwatch Streaming Service',

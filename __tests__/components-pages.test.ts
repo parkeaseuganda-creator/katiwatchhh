@@ -17,7 +17,6 @@ const readFile = (p: string) => fs.readFileSync(resolve(p), 'utf-8');
 describe('Critical Pages', () => {
   const pages = [
     'app/page.tsx',
-    'app/search/page.tsx',
     'app/movies/[id]/page.tsx',
     'app/series/[id]/page.tsx',
     'app/payment/page.tsx',
@@ -64,96 +63,9 @@ describe('NetflixCard Component', () => {
     expect(content).toContain('premium');
   });
 
-  it('uses golden color for premium badge', () => {
-    const content = readFile('components/NetflixCard.tsx');
-    expect(content).toContain('#d4a017');
-  });
-
-  it('has responsive badge sizing for mobile', () => {
-    const content = readFile('components/NetflixCard.tsx');
-    // Should have sm: breakpoint classes for mobile optimization
-    expect(content).toMatch(/sm:text-\[/);
-    expect(content).toMatch(/sm:px-/);
-  });
-
   it('does NOT have shadow glow on hover', () => {
     const content = readFile('components/NetflixCard.tsx');
     expect(content).not.toContain('shadow-[0_0_15px');
-  });
-});
-
-// ─── StreamitHoverCard ──────────────────────────────────────────────────────
-
-describe('StreamitHoverCard Component', () => {
-  it('handles video load failures with fallback', () => {
-    const content = readFile('components/StreamitHoverCard.tsx');
-    expect(content).toContain('videoFailed');
-    expect(content).toContain('onError');
-  });
-
-  it('only shows Unmute when video is playing', () => {
-    const content = readFile('components/StreamitHoverCard.tsx');
-    // Unmute should be conditional
-    expect(content).toContain('!videoFailed');
-  });
-
-  it('uses golden premium badge', () => {
-    const content = readFile('components/StreamitHoverCard.tsx');
-    expect(content).toContain('#d4a017');
-  });
-
-  it('has Crown icon for premium', () => {
-    const content = readFile('components/StreamitHoverCard.tsx');
-    expect(content).toContain('Crown');
-  });
-});
-
-// ─── Search Page ────────────────────────────────────────────────────────────
-
-describe('Search Page', () => {
-  it('loads content on mount (browse mode)', () => {
-    const content = readFile('app/search/page.tsx');
-    // Should fetch all content on mount, not wait for search query
-    expect(content).toContain('loadInitialData');
-  });
-
-  it('has VJ filter dropdown', () => {
-    const content = readFile('app/search/page.tsx');
-    expect(content).toContain('selectedVJ');
-    expect(content).toContain('All VJs');
-  });
-
-  it('has Genre filter dropdown', () => {
-    const content = readFile('app/search/page.tsx');
-    expect(content).toContain('selectedGenre');
-    expect(content).toContain('All Genres');
-  });
-
-  it('does NOT have emojis in filter buttons', () => {
-    const content = readFile('app/search/page.tsx');
-    expect(content).not.toContain('🎙️');
-    expect(content).not.toContain('🎬');
-  });
-
-  it('does NOT have counters in tab buttons', () => {
-    const content = readFile('app/search/page.tsx');
-    // Tab buttons should just show label, not label (count)
-    expect(content).not.toMatch(/\{label\}\s*\(\{count\}\)/);
-  });
-
-  it('passes premium field to NetflixCard', () => {
-    const content = readFile('app/search/page.tsx');
-    expect(content).toContain('premium');
-  });
-
-  it('fetches premium field from Supabase', () => {
-    const content = readFile('app/search/page.tsx');
-    // The select query should include 'premium'
-    const selectMatches = content.match(/\.select\(["`']([^"'`]+)["`']\)/g);
-    if (selectMatches) {
-      const hasPremium = selectMatches.some(m => m.includes('premium'));
-      expect(hasPremium).toBe(true);
-    }
   });
 });
 
@@ -175,10 +87,6 @@ describe('Header Component', () => {
     expect(content).not.toContain('PERSONALISE');
   });
 
-  it('has search link', () => {
-    const content = readFile('app/components/Header.tsx');
-    expect(content).toContain('/search');
-  });
 });
 
 // ─── Payment Page ───────────────────────────────────────────────────────────
@@ -210,15 +118,15 @@ describe('Payment Page', () => {
 
 describe('View Tracking Integration', () => {
   it('movie detail page tracks views', () => {
-    const content = readFile('app/movies/[id]/page.tsx');
+    const content = readFile('app/movies/[id]/MovieDetailsClient.tsx');
     expect(content).toContain('/api/track-view');
-    expect(content).toContain("'movie'");
+    expect(content).toContain('contentType: "movie"');
   });
 
   it('series detail page tracks views', () => {
-    const content = readFile('app/series/[id]/page.tsx');
+    const content = readFile('app/series/[id]/SeriesDetailsPage.tsx');
     expect(content).toContain('/api/track-view');
-    expect(content).toContain("'series'");
+    expect(content).toContain('contentType: "series"');
   });
 });
 

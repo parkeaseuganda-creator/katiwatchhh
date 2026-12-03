@@ -1,5 +1,5 @@
 import * as Reelplexi from './reelplexi'
-import type { TMDBMovie, TMDBTVShow, TMDBTrendingItem, TMDBSeason, TMDBMovieDetails, TMDBTVDetails, TMDBEpisode } from './types/tmdb'
+import type { TMDBMovie, TMDBTVShow, TMDBSeason, TMDBMovieDetails, TMDBTVDetails, TMDBEpisode } from './types/tmdb';
 
 // Mappers to convert Reelplexi types to TMDB types
 const mapMovieToTMDB = (r: any): TMDBMovie => ({
@@ -40,17 +40,7 @@ const mapSeriesToTMDB = (r: any): TMDBTVShow => ({
   media_type: 'tv'
 });
 
-export async function getPopularMovies() {
-  const data = await Reelplexi.getReelplexiTrendingMovies(1, 20);
-  return { results: data.map(mapMovieToTMDB) };
-}
-
-export async function getPopularTV() {
-  const data = await Reelplexi.getReelplexiTrendingSeries(1, 20);
-  return { results: data.map(mapSeriesToTMDB) };
-}
-
-export async function getPopularAnimations() {
+async function getPopularAnimations() {
   const data = await Reelplexi.getReelplexiMoviesByGenre('animation', 1, 50);
   return data.map(mapMovieToTMDB);
 }
@@ -70,7 +60,7 @@ export async function getTrendingForSlider() {
   return data.slice(0, 20);
 }
 
-export async function getLatestMovies() {
+async function getLatestMovies() {
   const data = await Reelplexi.getReelplexiMovies(1, 50);
   return data.map(mapMovieToTMDB);
 }
@@ -80,7 +70,7 @@ export async function getLatestMoviesForSlider() {
   return data.slice(0, 20);
 }
 
-export async function getLatestSeries() {
+async function getLatestSeries() {
   const data = await Reelplexi.getReelplexiSeries(1, 50);
   return data.map(mapSeriesToTMDB);
 }
@@ -184,20 +174,4 @@ export async function getSimilarMovies(movieId: string) {
 export async function getSimilarTV(tvId: string) {
   const data = await Reelplexi.getReelplexiRelatedSeriesByGenre(tvId, 1, 10);
   return data.map(mapSeriesToTMDB);
-}
-
-export async function searchTMDBMovies(query: string) {
-  const data = await Reelplexi.getReelplexiMovies(1, 50);
-  const filtered = data.filter((m: any) => 
-    m.title.toLowerCase().includes(query.toLowerCase())
-  );
-  return { results: filtered.map(mapMovieToTMDB) };
-}
-
-export async function searchTMDBTV(query: string) {
-  const data = await Reelplexi.getReelplexiSeries(1, 50);
-  const filtered = data.filter((s: any) => 
-    s.title.toLowerCase().includes(query.toLowerCase())
-  );
-  return { results: filtered.map(mapSeriesToTMDB) };
 }

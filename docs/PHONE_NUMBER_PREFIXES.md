@@ -87,28 +87,6 @@ static getProviderFromPhone(phoneNumber: string): string {
 }
 ```
 
-### YoPayments Service
-
-```typescript
-// lib/yopayments.ts
-static getAccountProviderCode(phoneNumber: string): string {
-  const formatted = this.formatPhoneNumber(phoneNumber);
-
-  // MTN: 256 + (077, 078, 076, 039, 031, 079)
-  if (/^256(77|78|76|39|31|79)/.test(formatted)) {
-    return 'MTN_MOMO_UGA';
-  }
-
-  // Airtel: 256 + (070, 074, 075)
-  if (/^256(70|74|75)/.test(formatted)) {
-    return 'AIRTEL_OAPI_UGA';
-  }
-
-  // Default to MTN if unknown
-  return 'MTN_MOMO_UGA';
-}
-```
-
 ## Phone Number Formats
 
 ### Accepted Input Formats
@@ -285,19 +263,13 @@ console.log(MakyPayService.getProviderFromPhone('0750123456')); // 'airtel'
    //                            ↑ Add new prefix
    ```
 
-2. **Update YoPayments Service** (`lib/yopayments.ts`)
-   ```typescript
-   if (/^256(77|78|76|39|31|79|XX)/.test(formatted)) {
-   //                            ↑ Add new prefix
-   ```
-
-3. **Update Documentation**
+2. **Update Documentation**
    - This file
    - `docs/MAKYPAY_INTEGRATION.md`
    - `docs/PAYMENT_PROVIDERS_COMPARISON.md`
    - All README files
 
-4. **Test**
+3. **Test**
    - Test with new prefix
    - Verify provider detection
    - Check payment flow
@@ -313,7 +285,7 @@ console.log(MakyPayService.getProviderFromPhone('0750123456')); // 'airtel'
 ### Latest Update
 - **Date:** March 2025
 - **Change:** Added MTN prefix 079
-- **Status:** ✅ Implemented in both services
+- **Status:** ✅ Implemented in `lib/makypay.ts`
 
 ---
 

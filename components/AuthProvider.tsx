@@ -1,10 +1,9 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, useRef } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation'
 import type { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
-import { getUserSubscription } from '@/lib/subscriptions'
 import { logger } from '@/lib/logger'
 
 // Import debug utilities for development
@@ -26,6 +25,9 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
+
+// Legacy key that used to hold a copy of the Supabase session (see initAuth)
+const LEGACY_SESSION_KEY = 'katiwatch-auth-session'
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
@@ -92,30 +94,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const initAuth = async () => {
       try {
-        let { data: { session }, error } = await supabase.auth.getSession();
-        
-        // PWA/Webview fix: If no session in cookies but exists in localStorage, restore it
-        if (!session && !error) {
-          const stored = localStorage.getItem('katiwatch-auth-session');
-          if (stored) {
-            try {
-              const parsedSession = JSON.parse(stored);
-              if (parsedSession?.access_token && parsedSession?.refresh_token) {
-                console.log('AuthProvider: Restoring volatile session from localStorage');
-                const { data, error: restoreError } = await supabase.auth.setSession({
-                  access_token: parsedSession.access_token,
-                  refresh_token: parsedSession.refresh_token,
-                });
-                
-                if (!restoreError && data.session) {
-                  session = data.session;
-                }
-              }
-            } catch (e) {
-              console.error('AuthProvider: Failed to restore session from localStorage', e);
-            }
-          }
-        }
+        // Remove the legacy localStorage copy of the session. Supabase rotates
+        // the refresh token on every refresh (including server-side refreshes
+        // this copy never saw), so restoring it replayed an already-used token
+        // and Supabase answered by revoking the session. It also left raw
+        // tokens readable by any script on the page.
+        localStorage.removeItem(LEGACY_SESSION_KEY);
+
+        const { data: { session }, error } = await supabase.auth.getSession();
 
         if (error) {
           console.error('AuthProvider: Error getting session (network/timeout):', error)
@@ -147,11 +133,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       async (event, session) => {
         console.log('AuthProvider: Auth state changed', event, session?.user?.email || 'no user')
 
-        // Sync session to localStorage for PWA/WebView persistence
-        if (session) {
-          localStorage.setItem('katiwatch-auth-session', JSON.stringify(session));
-        }
-
         // Intercept password recovery — do NOT sign the user in.
         // Redirect them to the reset-password page to set a new password.
         if (event === 'PASSWORD_RECOVERY') {
@@ -169,7 +150,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         } else if (event === 'SIGNED_OUT') {
           // Explicitly clear state on verifiable logouts
-          localStorage.removeItem('katiwatch-auth-session');
           setUser(null)
           setIsPremium(false)
         } else if (session?.user) {
@@ -232,7 +212,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const signOut = async () => {
-    await supabase.auth.signOut()
+    // scope 'local' ends the session on THIS device only. The default
+    // ('global') revokes every session the user has, so logging out on a
+    // phone also logged them out of their laptop, TV and anyone sharing
+    // the account.
+    await supabase.auth.signOut({ scope: 'local' })
   }
 
   const resetPassword = async (email: string) => {

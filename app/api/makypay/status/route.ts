@@ -1,15 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { MakyPayService } from '@/lib/makypay';
 import { resolveFriendlyPaymentError, PaymentErrorMessages } from '@/lib/payment-errors';
+import { getRequestUser } from '@/lib/server-auth';
+import { isValidTransactionId } from '@/lib/subscription-activation';
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { transactionId } = body;
+    const user = await getRequestUser(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Authentication required', success: false }, { status: 401 });
+    }
 
-    if (!transactionId) {
+    const body = await request.json().catch(() => null);
+    const transactionId = body?.transactionId;
+
+    // Validated before it is placed in the MakyPay API path.
+    if (!isValidTransactionId(transactionId)) {
       return NextResponse.json(
-        { error: 'Missing transactionId' },
+        { error: 'Missing or invalid transactionId', success: false },
         { status: 400 }
       );
     }

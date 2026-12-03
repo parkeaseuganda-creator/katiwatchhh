@@ -1,14 +1,12 @@
 "use client";
 
 import { useState, useEffect, useRef, Suspense } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { useAuth } from '@/components/AuthProvider';
 import { getProviderFromPhone, getProviderDisplayName } from '@/lib/phone-utils';
 import { getSubscriptionPlans } from '@/lib/subscriptions';
 import { SubscriptionPlan } from '@/lib/supabase';
-import { PaymentProviders } from '@/lib/payment-config';
 import Link from 'next/link';
-import { YoPaymentsService } from '@/lib/yopayments';
 import { createPortal } from 'react-dom';
 import { resolveFriendlyPaymentError, PaymentErrorMessages } from '@/lib/payment-errors';
 
@@ -35,7 +33,6 @@ function PaymentPageContent() {
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [detectedMNO, setDetectedMNO] = useState<string>('');
-  const [isProcessing, setIsProcessing] = useState(false);
   const [paymentStatus, setPaymentStatus] = useState<'idle' | 'processing' | 'success' | 'failed' | 'timeout'>('idle');
   const [errorMessage, setErrorMessage] = useState('');
   const [transactionRef, setTransactionRef] = useState<string>('');
@@ -83,14 +80,7 @@ function PaymentPageContent() {
   useEffect(() => {
     if (phoneNumber.length >= 10) {
       try {
-        if (PaymentProviders.isMakyPayEnabled()) {
-          const provider = getProviderFromPhone(phoneNumber);
-          setDetectedMNO(getProviderDisplayName(provider));
-        } else if (PaymentProviders.isYoPaymentsEnabled()) {
-          const mno = YoPaymentsService.getAccountProviderCode(phoneNumber);
-          const mnoNames: Record<string, string> = { 'MTN_MOMO_UGA': 'MTN MoMo', 'AIRTEL_OAPI_UGA': 'Airtel Money' };
-          setDetectedMNO(mnoNames[mno] || 'Unknown Network');
-        }
+        setDetectedMNO(getProviderDisplayName(getProviderFromPhone(phoneNumber)));
       } catch { setDetectedMNO('Invalid number'); }
     } else { setDetectedMNO(''); }
   }, [phoneNumber]);
@@ -100,14 +90,7 @@ function PaymentPageContent() {
     setModalPhoneNumber(cleaned);
     if (cleaned.length >= 10) {
       try {
-        if (PaymentProviders.isMakyPayEnabled()) {
-          const provider = getProviderFromPhone(cleaned);
-          setModalDetectedMNO(getProviderDisplayName(provider));
-        } else if (PaymentProviders.isYoPaymentsEnabled()) {
-          const mno = YoPaymentsService.getAccountProviderCode(cleaned);
-          const mnoNames: Record<string, string> = { 'MTN_MOMO_UGA': 'MTN MoMo', 'AIRTEL_OAPI_UGA': 'Airtel Money' };
-          setModalDetectedMNO(mnoNames[mno] || 'Unknown Network');
-        }
+        setModalDetectedMNO(getProviderDisplayName(getProviderFromPhone(cleaned)));
       } catch { setModalDetectedMNO('Invalid number'); }
     } else { setModalDetectedMNO(''); }
   };
@@ -162,18 +145,24 @@ function PaymentPageContent() {
     }
     lastAttemptRef.current = { time: now, phone: payPhone };
 
-    setIsProcessing(true);
     setPaymentStatus('processing');
     setErrorMessage('');
     try {
-      const amount = selectedPlan.amount || 10000;
-      const { data: sessionData } = await (await import('@/lib/supabase')).supabase.auth.getSession();
-      const accessToken = sessionData?.session?.access_token;
-      const apiEndpoint = PaymentProviders.isMakyPayEnabled() ? '/api/makypay/initiate' : '/api/yopayments/initiate';
-      const response = await fetch(apiEndpoint, {
+      const { supabase } = await import('@/lib/supabase');
+      // Always read the session fresh: the token may have been refreshed while polling
+      const authHeaders = async (): Promise<Record<string, string>> => {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData?.session?.access_token;
+        return {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        };
+      };
+      const response = await fetch('/api/makypay/initiate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: user.id, accessToken, phoneNumber: payPhone, amount, description: `Subscription: ${selectedPlan.name}`, paymentMethod: 'mobile_money' }),
+        headers: await authHeaders(),
+        // The server looks up the price from planId; the browser never sends an amount.
+        body: JSON.stringify({ planId: selectedPlan.id, phoneNumber: payPhone, paymentMethod: 'mobile_money' }),
       });
 
       if (response.status === 429) {
@@ -206,16 +195,15 @@ function PaymentPageContent() {
       const transactionId = result.uuid || result.transactionReference || result.internalReference;
       setTransactionRef(transactionId);
       setPaymentStatus('processing');
-      const statusEndpoint = PaymentProviders.isMakyPayEnabled() ? '/api/makypay/status' : '/api/yopayments/status';
       const MAX_POLLS = 24;
       const POLL_INTERVAL = 5000;
       for (let attempt = 0; attempt < MAX_POLLS; attempt++) {
         await new Promise(r => setTimeout(r, POLL_INTERVAL));
         try {
-          const pollResponse = await fetch(statusEndpoint, {
+          const pollResponse = await fetch('/api/makypay/status', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(PaymentProviders.isMakyPayEnabled() ? { transactionId } : { transactionReference: transactionId }),
+            headers: await authHeaders(),
+            body: JSON.stringify({ transactionId }),
           });
           if (pollResponse.status === 429) {
             await new Promise(r => setTimeout(r, 3000));
@@ -230,14 +218,10 @@ function PaymentPageContent() {
           }
           const txStatus = pollData.transaction;
           if (txStatus?.isCompleted) {
-            const completeEndpoint = PaymentProviders.isMakyPayEnabled() ? '/api/makypay/complete' : '/api/yopayments/complete';
-            const completeResponse = await fetch(completeEndpoint, {
+            const completeResponse = await fetch('/api/makypay/complete', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(PaymentProviders.isMakyPayEnabled()
-                ? { userId: user.id, accessToken, transactionId, subscriptionPlan: selectedPlan.name.toLowerCase(), subscriptionDuration: selectedPlan.duration_in_days || 30 }
-                : { userId: user.id, accessToken, transactionReference: transactionId, subscriptionPlan: selectedPlan.name.toLowerCase(), subscriptionDuration: selectedPlan.duration_in_days || 30 }
-              ),
+              headers: await authHeaders(),
+              body: JSON.stringify({ transactionId }),
             });
             if (!completeResponse.ok) {
               const completeData = await completeResponse.json();
@@ -275,7 +259,6 @@ function PaymentPageContent() {
         setErrorMessage(resolveFriendlyPaymentError(errorMsg));
       }
     } finally {
-      setIsProcessing(false);
     }
   };
 

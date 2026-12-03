@@ -1,5 +1,4 @@
 import { Metadata } from "next";
-import { notFound } from "next/navigation";
 import MovieDetailsClient from "./MovieDetailsClient";
 import { getMovieById } from "@/lib/api";
 

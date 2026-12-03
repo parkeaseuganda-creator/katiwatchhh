@@ -1,17 +1,40 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { MakyPayService } from '@/lib/makypay';
-import { createClient } from '@supabase/supabase-js';
+import { supabaseAdmin } from '@/lib/supabase-admin';
+import { getRequestUser } from '@/lib/server-auth';
 import { resolveFriendlyPaymentError, PaymentErrorMessages } from '@/lib/payment-errors';
 
+/**
+ * Start a subscription payment.
+ *
+ * Body: { planId, phoneNumber?, paymentMethod?: 'mobile_money' | 'card' }
+ * Auth: Authorization: Bearer <supabase access token>
+ *
+ * The user comes from the verified access token and the price comes from the
+ * `plans` table. Any userId / amount / description sent by the browser is ignored, so
+ * nobody can pay 500 UGX for a yearly plan or start a payment for another user.
+ */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { userId, phoneNumber, amount, description, paymentMethod, accessToken } = body;
+    const body = await request.json().catch(() => ({}));
+    const { planId, phoneNumber, paymentMethod } = body ?? {};
 
-    // Validate required fields
-    if (!userId || !amount || !description) {
+    if (!supabaseAdmin) {
+      console.error('SUPABASE_SERVICE_ROLE_KEY is not set — cannot start payments');
+      return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 500 });
+    }
+
+    const user = await getRequestUser(request, body);
+    if (!user) {
       return NextResponse.json(
-        { error: 'Missing required fields: userId, amount, description' },
+        { error: 'Your session has expired. Please sign in again.' },
+        { status: 401 }
+      );
+    }
+
+    if (!planId || typeof planId !== 'string') {
+      return NextResponse.json(
+        { error: 'Missing required field: planId. Please refresh the page and try again.' },
         { status: 400 }
       );
     }
@@ -24,111 +47,44 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Try resolving user from provided session access token
-    let resolvedUserId: string | null = userId ?? null;
-    if (!resolvedUserId && accessToken) {
-      try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/user`, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
-          }
+    const { data: plan, error: planError } = await supabaseAdmin
+      .from('plans')
+      .select('id, name, amount, active')
+      .eq('id', planId)
+      .maybeSingle();
+
+    if (planError || !plan || plan.active === false) {
+      console.error('Payment blocked: unknown or inactive plan', { planId, planError });
+      return NextResponse.json({ error: 'This plan is no longer available.' }, { status: 400 });
+    }
+
+    const amount = Number(plan.amount);
+    const description = `Subscription: ${String(plan.name).trim()}`;
+
+    // Webhook URL so the subscription activates even if the user closes the page.
+    // MAKYPAY_WEBHOOK_SECRET is appended so the webhook can reject forged calls.
+    // Use the request origin (www.katiwatch.com): the apex domain answers with
+    // a 308 redirect, which many webhook senders do not follow.
+    const origin = request.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'https://www.katiwatch.com';
+    const webhookSecret = process.env.MAKYPAY_WEBHOOK_SECRET;
+    const callbackUrl = `${origin}/api/makypay/webhook${webhookSecret ? `?secret=${encodeURIComponent(webhookSecret)}` : ''}`;
+
+    const result = paymentMethod === 'card'
+      ? await MakyPayService.collectCardPayment({
+          userId: user.id,
+          amount,
+          description,
+          callbackUrl,
+          planId: plan.id,
+        })
+      : await MakyPayService.collectMobileMoney({
+          userId: user.id,
+          phoneNumber,
+          amount,
+          description,
+          callbackUrl,
+          planId: plan.id,
         });
-        if (res.ok) {
-          const userJson = await res.json();
-          if (userJson && userJson.id) resolvedUserId = userJson.id;
-        }
-      } catch (e) {
-        console.error('Session-based user resolution failed:', e);
-      }
-    }
-
-    // Verify user exists using service-role client (bypasses RLS)
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    let userExists = false;
-
-    const userIdToValidate = resolvedUserId || userId;
-
-    if (!serviceRoleKey) {
-      console.error('SUPABASE_SERVICE_ROLE_KEY is not set — cannot validate user');
-      return NextResponse.json(
-        { error: 'Service temporarily unavailable' },
-        { status: 500 }
-      );
-    }
-
-    const adminClient = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL || '',
-      serviceRoleKey,
-      { auth: { persistSession: false, autoRefreshToken: false } }
-    );
-
-    // Primary check: look up auth.users via admin API
-    try {
-      const { data: adminUser, error: adminError } = await adminClient.auth.admin.getUserById(
-        userIdToValidate as string
-      );
-      if (adminError) {
-        console.error('Admin getUserById error:', adminError.message);
-      } else if (adminUser && adminUser.user) {
-        userExists = true;
-      }
-    } catch (e) {
-      console.error('Service-role user lookup threw:', e);
-    }
-
-    // Fallback: check profiles table — also use admin client to bypass RLS
-    if (!userExists) {
-      try {
-        const { data: profile, error: profileError } = await adminClient
-          .from('profiles')
-          .select('id')
-          .eq('id', userIdToValidate)
-          .single();
-
-        if (profileError) {
-          console.error('Profiles fallback lookup error:', profileError.message);
-        } else if (profile) {
-          userExists = true;
-        }
-      } catch (e) {
-        console.error('Profiles lookup threw:', e);
-      }
-    }
-
-    if (!userExists) {
-      console.error(`Payment blocked: no user found for ID ${userIdToValidate}`);
-      return NextResponse.json(
-        { error: 'Invalid user ID' },
-        { status: 400 }
-      );
-    }
-
-    // Resolve callback URL for webhooks so status updates are received even if user leaves the page
-    const origin = request.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'https://katiwatch.com';
-    const callbackUrl = `${origin}/api/makypay/webhook`;
-
-    // Initiate payment with MakyPay
-    let result;
-    
-    if (paymentMethod === 'card') {
-      // Card payment
-      result = await MakyPayService.collectCardPayment({
-        userId: userIdToValidate as string,
-        amount: parseFloat(amount),
-        description,
-        callbackUrl,
-      });
-    } else {
-      // Mobile money payment
-      result = await MakyPayService.collectMobileMoney({
-        userId: userIdToValidate as string,
-        phoneNumber,
-        amount: parseFloat(amount),
-        description,
-        callbackUrl,
-      });
-    }
 
     return NextResponse.json({
       success: true,

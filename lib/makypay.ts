@@ -162,9 +162,10 @@ export class MakyPayService {
     description: string;
     reference?: string;
     callbackUrl?: string;
+    planId?: string;
   }): Promise<MakyPayCollectionResult> {
     try {
-      const { userId, phoneNumber, amount, description, reference, callbackUrl } = params;
+      const { userId, phoneNumber, amount, description, reference, callbackUrl, planId } = params;
 
       // Validate amount (500 - 10,000,000 UGX)
       if (amount < 500 || amount > 10000000) {
@@ -263,7 +264,7 @@ export class MakyPayService {
       };
 
       // Store transaction in database
-      await this.storeTransaction(userId, result);
+      await this.storeTransaction(userId, result, planId);
 
       return result;
     } catch (e) {
@@ -281,9 +282,10 @@ export class MakyPayService {
     description: string;
     reference?: string;
     callbackUrl?: string;
+    planId?: string;
   }): Promise<MakyPayCardCollectionResult> {
     try {
-      const { userId, amount, description, reference, callbackUrl } = params;
+      const { userId, amount, description, reference, callbackUrl, planId } = params;
 
       // Validate amount
       if (amount < 500 || amount > 10000000) {
@@ -373,7 +375,7 @@ export class MakyPayService {
       };
 
       // Store transaction in database
-      await this.storeCardTransaction(userId, result);
+      await this.storeCardTransaction(userId, result, planId);
 
       return result;
     } catch (e) {
@@ -547,105 +549,16 @@ export class MakyPayService {
     throw new MakyPayException('Transaction timeout - status check failed');
   }
 
-  /**
-   * Complete subscription after successful payment
-   */
-  static async completeSubscriptionPayment(params: {
-    userId: string;
-    transactionId: string;
-    subscriptionPlan: string;
-    subscriptionDuration: number; // in days
-  }): Promise<void> {
-    try {
-      const { userId, transactionId, subscriptionPlan, subscriptionDuration } = params;
-
-      // Require service-role client — anon client cannot bypass profiles RLS
-      if (!supabaseAdmin) {
-        throw new MakyPayException(
-          'Server configuration error: SUPABASE_SERVICE_ROLE_KEY is not set. Cannot activate subscription.'
-        );
-      }
-
-      // 1. Ownership & Replay Protection: Verify transaction in database
-      const { data: txRecord } = await supabaseAdmin
-        .from('makypay_transactions')
-        .select('*')
-        .eq('uuid', transactionId)
-        .maybeSingle();
-
-      if (txRecord) {
-        // Prevent cross-user payment theft
-        if (txRecord.user_id && txRecord.user_id !== userId) {
-          throw new MakyPayException('Unauthorized: Transaction does not belong to this user.');
-        }
-
-        // Prevent replay attacks (cannot re-activate an already redeemed transaction)
-        if (txRecord.status === 'completed') {
-          console.warn(`completeSubscriptionPayment: Transaction ${transactionId} has already been completed.`);
-          return;
-        }
-      }
-
-      // 2. Upstream Verification: Directly verify with MakyPay
-      const result = await this.checkTransactionStatus(transactionId);
-
-      if (result.isCompleted) {
-        // Update user subscription in Supabase
-        const now = new Date();
-        const expiryDate = new Date(now.getTime() + subscriptionDuration * 24 * 60 * 60 * 1000);
-
-        // Update user profile with subscription details FIRST
-        // This is the critical write — all access checks read from profiles
-        const { error: profileError } = await supabaseAdmin
-          .from('profiles')
-          .update({
-            subscription: subscriptionPlan,
-            subscription_start_date: now.toISOString(),
-            subscription_expiry_date: expiryDate.toISOString(),
-          })
-          .eq('id', userId);
-
-        if (profileError) {
-          console.error('CRITICAL: Failed to update profile subscription:', profileError);
-          throw new MakyPayException(
-            'Failed to activate subscription. Please contact support with your transaction reference.'
-          );
-        }
-
-        // Insert subscription record (payment ledger — non-critical)
-        const { error: subscriptionError } = await supabaseAdmin
-          .from('subscriptions')
-          .insert({
-            user_id: userId,
-            plan: subscriptionPlan,
-            payment_method: 'makypay_mobile_money',
-            subscribed_at: now,
-          });
-
-        if (subscriptionError) {
-          // Log but don't fail — profile is already updated, user has access
-          console.error('Non-critical: Failed to insert subscription record:', subscriptionError);
-        }
-
-        // Mark transaction as completed in our database
-        await this.updateTransactionStatus(transactionId, 'completed', null);
-
-        console.log('Subscription activated successfully for user:', userId);
-      } else {
-        throw new MakyPayException(`Payment not completed. Status: ${result.status}`);
-      }
-    } catch (e) {
-      if (e instanceof MakyPayException) throw e;
-      throw new MakyPayException(`Failed to complete subscription: ${e}`);
-    }
-  }
+  // Subscription activation lives in lib/subscription-activation.ts
+  // (activateMakyPayTransaction), shared by the webhook and /complete route.
 
   /**
    * Store transaction in Supabase database
    */
   private static async storeTransaction(
     userId: string,
-    result: MakyPayCollectionResult
+    result: MakyPayCollectionResult,
+    planId?: string
   ): Promise<void> {
     try {
       if (!supabaseAdmin) {
@@ -664,6 +577,7 @@ export class MakyPayService {
           provider: result.provider,
           status: result.status,
           description: result.description,
+          ...(planId ? { plan_id: planId } : {}),
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         });
@@ -682,7 +596,8 @@ export class MakyPayService {
    */
   private static async storeCardTransaction(
     userId: string,
-    result: MakyPayCardCollectionResult
+    result: MakyPayCardCollectionResult,
+    planId?: string
   ): Promise<void> {
     try {
       if (!supabaseAdmin) {
@@ -701,6 +616,7 @@ export class MakyPayService {
           status: result.status,
           description: result.description,
           redirect_url: result.redirectUrl,
+          ...(planId ? { plan_id: planId } : {}),
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         });

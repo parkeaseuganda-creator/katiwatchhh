@@ -3,21 +3,20 @@
 import { useParams, useRouter } from "next/navigation";
 import React, { useEffect, useState, useCallback } from "react";
 import Image from "next/image";
-import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { FullPageSpinner } from "@/components/LoadingSpinner";
 import { Play, Download, Check, ThumbsUp, Share2, ChevronDown } from "lucide-react";
 import VideoPlayer from "@/components/VideoPlayer";
 import { useAuth } from "@/components/AuthProvider";
-import { getProfile, Profile } from "@/lib/profiles";
 import AuthRequiredModal from "@/components/AuthRequiredModal";
 import { IOSDownloadModal } from "@/components/IOSDownloadModal";
 import { DownloadModal } from "@/components/DownloadModal";
-import { canUserDownload } from "@/lib/subscriptions";
-import { supabase, Series, SeriesWithVJ, Season, Episode, EpisodeWithSeason, MovieWithVJ } from "@/lib/supabase";
+import { Series, SeriesWithVJ, Season, EpisodeWithSeason } from "@/lib/supabase";
 import { useUserPreferences } from "@/lib/hooks/useUserPreferences";
 import { NetflixCard } from "@/components/NetflixCard";
 import { isIOSDevice } from '@/lib/device-utils';
+import FreeWatchModal from "@/components/FreeWatchModal";
+import { episodeKey, type FreeWatchBalance } from "@/lib/referral-config";
 
 export default function SeriesDetailsPage() {
   const params = useParams();
@@ -36,8 +35,11 @@ export default function SeriesDetailsPage() {
   const [streamUrl, setStreamUrl] = useState<string>("");
   const [showSeasonDropdown, setShowSeasonDropdown] = useState(false);
   const [showDownloadModal, setShowDownloadModal] = useState(false);
+  const [pendingDownloadUrl, setPendingDownloadUrl] = useState<string | null>(null);
   const [showIOSDownloadModal, setShowIOSDownloadModal] = useState(false);
   const [iosDownloadInfo, setIOSDownloadInfo] = useState<{ url: string; filename: string } | null>(null);
+  // Premium episode, no subscription: offer a free watch (earned by sharing)
+  const [freeWatch, setFreeWatch] = useState<{ episode: EpisodeWithSeason; balance?: FreeWatchBalance } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authAction, setAuthAction] = useState<"play" | "download">("play");
   const [castInfo, setCastInfo] = useState<{ starring: string; creators: string }>({ starring: "", creators: "" });
@@ -165,14 +167,34 @@ export default function SeriesDetailsPage() {
   const handleEpisodeSelect = async (episode: EpisodeWithSeason) => {
     setSelectedEpisode(episode);
     if (!user?.id) { setAuthAction("play"); setShowAuthModal(true); return; }
-    if (episode.premium && !isPremium) { router.push("/payment"); return; }
+    // Premium access (subscription OR a free-watch unlock) is decided by the server
     try {
       const api = await import("@/lib/api");
-      const streamData = await api.getEpisodeStream(params.id as string, episode.seasonOrder || 1, episode.episode_number);
-      if (streamData?.video_url) setStreamUrl(streamData.video_url);
+      const stream = await api.requestStream("episode", episodeKey(params.id as string, episode.seasonOrder || 1, episode.episode_number));
+      if (stream.ok) setStreamUrl(stream.url);
+      else if (stream.reason === "premium_required") { setFreeWatch({ episode, balance: stream.freeWatch }); return; }
+      else if (stream.reason === "auth_required") { setAuthAction("play"); setShowAuthModal(true); return; }
       else alert("This episode is not available for watching");
     } catch {}
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleUseFreeWatch = async (): Promise<string | null> => {
+    if (!freeWatch) return null;
+    const { episode } = freeWatch;
+    const key = episodeKey(params.id as string, episode.seasonOrder || 1, episode.episode_number);
+    const api = await import("@/lib/api");
+    const redeem = await api.redeemFreeWatch("episode", key);
+    if (!redeem.ok) {
+      if (redeem.balance) setFreeWatch({ episode, balance: redeem.balance });
+      return redeem.message || "Could not use your free watch. Please try again.";
+    }
+    const stream = await api.requestStream("episode", key);
+    if (!stream.ok) return stream.message || "Unlocked, but the video could not be loaded. Please try again.";
+    setFreeWatch(null);
+    setStreamUrl(stream.url);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return null;
   };
 
   const handleVideoEnded = useCallback(() => {
@@ -197,32 +219,34 @@ export default function SeriesDetailsPage() {
   const handleDownload = async (episode: EpisodeWithSeason) => {
     setSelectedEpisode(episode);
     if (!user?.id) { setAuthAction("download"); setShowAuthModal(true); return; }
-    if (episode.premium && !isPremium) { router.push("/payment"); return; }
-    const allowed = await canUserDownload(user.id);
-    if (!allowed) { router.push("/payment"); return; }
-    
-    // For iOS, show iOS download modal (MKV files need special handling)
+
+    // The server checks the subscription + plan download permission.
+    const api = await import("@/lib/api");
+    const result = await api.requestDownloadUrl({
+      type: "episode", id: params.id as string, season: episode.seasonOrder || 1, episode: episode.episode_number,
+    });
+    if (!result.ok) {
+      if (result.reason === "auth_required") { setAuthAction("download"); setShowAuthModal(true); }
+      else if (result.reason === "upgrade_required") router.push("/payment");
+      else alert(result.message || "Could not prepare the download. Please try again.");
+      return;
+    }
+
     if (isIOSDevice()) {
       const cleanTitle = (series?.title || 'video').replace(/[^a-zA-Z0-9\s\-_.]/g, '').trim();
       const cleanEp = episode.title.replace(/[^a-zA-Z0-9\s\-_.]/g, '').trim();
-      const filename = `${cleanTitle} - S${episode.seasonOrder}E${episode.episode_number} - ${cleanEp}.mkv`;
-      // Use the download API endpoint for iOS
-      const downloadUrl = `/api/download?id=${params.id}&type=episode&season=${episode.seasonOrder || 1}&episode=${episode.episode_number}&filename=${encodeURIComponent(filename)}`;
-      setIOSDownloadInfo({ url: downloadUrl, filename });
+      setIOSDownloadInfo({ url: result.url, filename: `${cleanTitle} - S${episode.seasonOrder}E${episode.episode_number} - ${cleanEp}.mkv` });
       setShowIOSDownloadModal(true);
     } else {
+      setPendingDownloadUrl(result.url);
       setShowDownloadModal(true);
     }
   };
 
-  const handleDownloadNow = async () => {
-    if (!selectedEpisode) return;
-    const cleanTitle = series?.title.replace(/[^a-zA-Z0-9\s\-_.]/g, "").trim() || "Series";
-    const cleanEp = selectedEpisode.title.replace(/[^a-zA-Z0-9\s\-_.]/g, "").trim();
-    const filename = `${cleanTitle} - S${selectedEpisode.seasonOrder}E${selectedEpisode.episode_number} - ${cleanEp}.mp4`;
-    // The API route redirects to the signed S3 URL which enforces the download
-    const proxyUrl = `/api/download?id=${params.id}&type=episode&season=${selectedEpisode.seasonOrder || 1}&episode=${selectedEpisode.episode_number}&filename=${encodeURIComponent(filename)}`;
-    window.open(proxyUrl, '_blank');
+  // Synchronous on purpose: window.open after an await is popup-blocked
+  const handleDownloadNow = () => {
+    if (pendingDownloadUrl) window.open(pendingDownloadUrl, '_blank');
+    setPendingDownloadUrl(null);
     setShowDownloadModal(false);
   };
 
@@ -256,7 +280,6 @@ export default function SeriesDetailsPage() {
               src={streamUrl}
               title={selectedEpisode ? `${selectedEpisode.seasonName} E${selectedEpisode.episode_number}: ${selectedEpisode.title}` : series.title}
               onEnded={handleVideoEnded}
-              isPremiumContent={selectedEpisode?.premium || false}
               poster={coverImage}
               episodes={allEpisodes}
               currentEpisodeIndex={currentEpisodeIndex}
@@ -439,7 +462,7 @@ export default function SeriesDetailsPage() {
 
             {/* Netflix-style Episodes List */}
             <div className="space-y-3 pb-8">
-              {activeEpisodes.map((episode, index) => (
+              {activeEpisodes.map((episode) => (
                 <div
                   key={episode.id}
                   className="group bg-[#181818] rounded-lg overflow-hidden hover:bg-[#202020] transition-all duration-300 border border-transparent hover:border-gray-700"
@@ -540,6 +563,15 @@ export default function SeriesDetailsPage() {
           </div>
         )}
       </section>
+
+      <FreeWatchModal
+        isOpen={!!freeWatch}
+        type="episode"
+        balance={freeWatch?.balance}
+        title={freeWatch ? `${series?.title ?? ""} · ${freeWatch.episode.title}` : undefined}
+        onUnlock={handleUseFreeWatch}
+        onClose={() => setFreeWatch(null)}
+      />
 
       <AuthRequiredModal 
         isOpen={showAuthModal}

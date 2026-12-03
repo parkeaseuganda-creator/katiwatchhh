@@ -1,5 +1,6 @@
 import { Movie, Series, Genre } from './supabase'
 import * as Reelplexi from './reelplexi'
+import { episodeKey, type FreeWatchBalance, type FreeWatchType } from './referral-config'
 
 // Movies API
 export async function getMovies(limit = 20, page = 1, genre?: string) {
@@ -31,8 +32,117 @@ export async function getMovieTrailers(id: string) {
   }
 }
 
+// ─── Secure streaming ──────────────────────────────────────────────────────
+// In the browser, stream URLs come ONLY from /api/get-video-url, which checks
+// the subscription / free-watch unlock on the server. (The public Reelplexi
+// proxy refuses stream paths.)
+
+export type StreamResult =
+  | { ok: true; url: string; accessVia?: string }
+  | {
+      ok: false;
+      reason: 'auth_required' | 'premium_required' | 'not_found' | 'error';
+      freeWatch?: FreeWatchBalance;
+      message?: string;
+    };
+
+async function browserAuthHeaders(): Promise<Record<string, string>> {
+  const { supabase } = await import('./supabase');
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/**
+ * Ask the server for a playable URL.
+ *   movie:   requestStream('movie', movieId)
+ *   episode: requestStream('episode', episodeKey(seriesId, season, episode))
+ */
+export async function requestStream(type: FreeWatchType, id: string): Promise<StreamResult> {
+  try {
+    const res = await fetch(
+      `/api/get-video-url?type=${type}&id=${encodeURIComponent(id)}`,
+      { headers: await browserAuthHeaders(), cache: 'no-store' }
+    );
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok && data.streamUrl) return { ok: true, url: data.streamUrl, accessVia: data.accessVia };
+    if (res.status === 401) return { ok: false, reason: 'auth_required' };
+    if (res.status === 403 && data.requirePremium) {
+      return { ok: false, reason: 'premium_required', freeWatch: data.freeWatch };
+    }
+    if (res.status === 404) return { ok: false, reason: 'not_found', message: data.error };
+    return { ok: false, reason: 'error', message: data.error };
+  } catch (error) {
+    console.error('requestStream failed:', error);
+    return { ok: false, reason: 'error' };
+  }
+}
+
+export type RedeemResult =
+  | { ok: true; balance: FreeWatchBalance }
+  | { ok: false; reason: 'no_credits' | 'auth_required' | 'error'; balance?: FreeWatchBalance; message?: string };
+
+/** Spend one free-watch credit on a movie / episode (free if already unlocked). */
+export async function redeemFreeWatch(type: FreeWatchType, id: string): Promise<RedeemResult> {
+  try {
+    const res = await fetch('/api/referral/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(await browserAuthHeaders()) },
+      body: JSON.stringify({ type, id }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const balance = { movieCredits: data.movieCredits ?? 0, episodeCredits: data.episodeCredits ?? 0 };
+    if (res.ok && data.success) return { ok: true, balance };
+    if (res.status === 401) return { ok: false, reason: 'auth_required' };
+    if (data.status === 'no_credits') return { ok: false, reason: 'no_credits', balance, message: data.error };
+    return { ok: false, reason: 'error', message: data.error };
+  } catch {
+    return { ok: false, reason: 'error' };
+  }
+}
+
+export type DownloadTarget =
+  | { type: 'movie'; id: string }
+  | { type: 'episode'; id: string; season: number; episode: number };
+
+export type DownloadResult =
+  | { ok: true; url: string }
+  | { ok: false; reason: 'auth_required' | 'upgrade_required' | 'error'; message?: string };
+
+/**
+ * Get a signed download URL (requires a plan with downloads). Resolve this
+ * BEFORE showing the "Start download" button: mobile browsers block
+ * window.open() if it runs after an await.
+ */
+export async function requestDownloadUrl(target: DownloadTarget): Promise<DownloadResult> {
+  try {
+    const qs = new URLSearchParams({ type: target.type, id: target.id });
+    if (target.type === 'episode') {
+      qs.set('season', String(target.season));
+      qs.set('episode', String(target.episode));
+    }
+    const res = await fetch(`/api/download?${qs}`, { headers: await browserAuthHeaders(), cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.url) return { ok: true, url: data.url };
+    if (res.status === 401) return { ok: false, reason: 'auth_required' };
+    if (res.status === 403) return { ok: false, reason: 'upgrade_required', message: data.error };
+    return { ok: false, reason: 'error', message: data.error };
+  } catch {
+    return { ok: false, reason: 'error' };
+  }
+}
+
+function asStreamData(url: string) {
+  return { stream_url: url, proxy_url: url, video_url: url };
+}
+
 export async function getMovieStream(id: string) {
   try {
+    if (typeof window !== 'undefined') {
+      const r = await requestStream('movie', id);
+      return r.ok ? asStreamData(r.url) : null;
+    }
     return await Reelplexi.getReelplexiMovieStream(id);
   } catch (error) {
     console.error(`Error fetching movie stream ${id}:`, error);
@@ -104,6 +214,10 @@ export async function getEpisodes(seriesId: string, season: number) {
 
 export async function getEpisodeStream(seriesId: string, season: number, episode: number) {
   try {
+    if (typeof window !== 'undefined') {
+      const r = await requestStream('episode', episodeKey(seriesId, season, episode));
+      return r.ok ? asStreamData(r.url) : null;
+    }
     return await Reelplexi.getReelplexiEpisodeStream(seriesId, season, episode);
   } catch (error) {
     console.error(`Error fetching stream for series ${seriesId} season ${season} episode ${episode}:`, error);

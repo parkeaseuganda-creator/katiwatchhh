@@ -8,7 +8,6 @@ import { FullPageSpinner } from "@/components/LoadingSpinner";
 import { ArrowLeft } from "lucide-react";
 import HeroDetail from "@/components/HeroDetail";
 import AuthGuard from "@/components/AuthGuard";
-import { useAuth } from "@/components/AuthProvider";
 
 import { getTMDBMovieDetails, getSimilarMovies } from '@/lib/tmdb-fetchers';
 import type { TMDBMovieDetails, TMDBMovie, TMDBGenre } from '@/lib/types/tmdb';
@@ -86,7 +85,6 @@ export default function NonTranslatedMovieDetailsPage() {
   const [embedUrl, setEmbedUrl] = useState<string | null>(null);
   const [showingPlayer, setShowingPlayer] = useState(false);
   const [isPlayerLoading, setIsPlayerLoading] = useState(false);
-  const { user } = useAuth();
 
   useEffect(() => {
     async function fetchMovie() {

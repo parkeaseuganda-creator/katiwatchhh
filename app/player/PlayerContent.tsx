@@ -6,14 +6,13 @@ import { useRouter } from 'next/navigation';
 import VideoPlayer from '@/components/VideoPlayer';
 import { ArrowLeft, AlertCircle, ChevronLeft, ChevronRight, Play, Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/components/AuthProvider';
 import AuthRequiredModal, { useAuthCheck } from '@/components/AuthRequiredModal';
 import { IOSDownloadModal } from '@/components/IOSDownloadModal';
-import { getProfile, Profile } from '@/lib/profiles';
-import { Episode, EpisodeWithSeason } from '@/lib/supabase';
-import { normalizeVideoUrl } from '@/lib/utils';
-import { getMovieById, getSeriesById, getEpisodes, getMovieStream, getEpisodeStream } from "@/lib/api";
+import { EpisodeWithSeason } from '@/lib/supabase';
+import { getMovieById, getSeriesById, getEpisodes, requestStream, redeemFreeWatch, requestDownloadUrl } from "@/lib/api";
+import FreeWatchModal from '@/components/FreeWatchModal';
+import { episodeKey, type FreeWatchBalance, type FreeWatchType } from '@/lib/referral-config';
 import { isIOSDevice } from '@/lib/device-utils';
 
 export default function PlayerContent() {
@@ -25,7 +24,6 @@ export default function PlayerContent() {
   const [error, setError] = useState<string | null>(null);
   const [contentData, setContentData] = useState<any>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [allEpisodes, setAllEpisodes] = useState<EpisodeWithSeason[]>([]);
   const [currentEpisodeIndex, setCurrentEpisodeIndex] = useState<number>(-1);
   const [showNextEpisodePrompt, setShowNextEpisodePrompt] = useState(false);
@@ -37,27 +35,17 @@ export default function PlayerContent() {
   // preventing redundant re-fetches caused by multiple Supabase auth state events
   // (TOKEN_REFRESHED, INITIAL_SESSION, SIGNED_IN) firing for the same user on page load.
   const streamFetchedRef = useRef<string | null>(null);
+  // Premium content the user can't play yet: offer a free watch (referral credit)
+  const [freeWatch, setFreeWatch] = useState<{
+    type: FreeWatchType;
+    id: string;
+    title: string;
+    balance?: FreeWatchBalance;
+    episode?: EpisodeWithSeason;
+  } | null>(null);
 
-  const { user, loading: authLoading, isPremium } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { checkAuth } = useAuthCheck();
-
-  // Preloading disabled — video URLs are now fetched securely on-demand
-  const preloadNextEpisode = useCallback(() => {
-    // No-op: video URLs are no longer stored client-side
-  }, [currentEpisodeIndex, allEpisodes]);
-
-  useEffect(() => {
-    if (!switchingEpisode && streamUrl) {
-      const timer = setTimeout(preloadNextEpisode, 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [currentEpisodeIndex, switchingEpisode, streamUrl, preloadNextEpisode]);
-
-  useEffect(() => {
-    if (user) {
-      getProfile(user.id).then(setProfile);
-    }
-  }, [user, isPremium]);
 
   const contentId = searchParams.get('id');
   const contentType = searchParams.get('type');
@@ -89,6 +77,7 @@ export default function PlayerContent() {
       try {
         let contentTitle = '';
         let contentInfo: any = null;
+        let streamSeriesId = contentId;
 
         if (contentType === 'movie') {
           // Fetch movie display data from API
@@ -138,6 +127,7 @@ export default function PlayerContent() {
 
           // Store series ID for episode navigation
           setSeriesId(actualSeriesId);
+          streamSeriesId = actualSeriesId;
 
           // Set all episodes for navigation
           const allEps = episodes.map((e: any) => ({
@@ -153,26 +143,35 @@ export default function PlayerContent() {
 
         setContentData(contentInfo);
 
-        // Check authentication using unified system
+        // Sign-in is checked here; premium access (subscription OR a
+        // free-watch unlock) is decided by the server in /api/get-video-url.
         const authCheck = checkAuth(contentInfo?.premium);
-        if (!authCheck.allowed) {
+        if (!authCheck.allowed && authCheck.reason !== 'premium_required') {
           setShowAuthModal(true);
           setLoading(false);
           return;
         }
 
-        let finalStreamUrl = null;
-        if (contentType === 'movie') {
-           const streamData = await getMovieStream(contentId);
-           finalStreamUrl = streamData?.video_url;
-        } else {
-           const streamData = await getEpisodeStream(seriesId || contentId, contentInfo.seasonOrder, contentInfo.episode_number);
-           finalStreamUrl = streamData?.video_url;
-        }
+        const target: { type: FreeWatchType; id: string } = contentType === 'movie'
+          ? { type: 'movie', id: contentId }
+          : { type: 'episode', id: episodeKey(streamSeriesId, contentInfo.seasonOrder, contentInfo.episode_number) };
 
-        if (!finalStreamUrl) {
-          throw new Error('No video URL available');
+        const stream = await requestStream(target.type, target.id);
+        if (!stream.ok) {
+          if (stream.reason === 'premium_required') {
+            setFreeWatch({ ...target, title: contentTitle, balance: stream.freeWatch });
+            setTitle(contentTitle);
+            setLoading(false);
+            return;
+          }
+          if (stream.reason === 'auth_required') {
+            setShowAuthModal(true);
+            setLoading(false);
+            return;
+          }
+          throw new Error(stream.message || 'No video URL available');
         }
+        const finalStreamUrl = stream.url;
 
         // Mark this content as successfully fetched so the guard above
         // blocks any subsequent redundant re-fetches from auth state changes.
@@ -207,88 +206,35 @@ export default function PlayerContent() {
   // re-run after every successful fetch. The ref-based guard handles idempotency.
   }, [contentId, contentType, episodeId, user?.id, authLoading]);
 
-  // Fetch all episodes for navigation
-  const fetchAllEpisodes = async (seriesId: string, currentEpisodeId: string) => {
-    try {
-      // First get seasons
-      const { data: seasons, error: seasonsError } = await supabase
-        .from('seasons')
-        .select(`
-          id,
-          name,
-          order
-        `)
-        .eq('series_id', seriesId)
-        .eq('published', true)
-        .order('order', { ascending: true });
+  // Show an episode in the player (after access was granted by the server)
+  const playEpisode = (episode: EpisodeWithSeason, videoUrl: string) => {
+    const newUrl = `/player?id=${seriesId || contentId}&type=series&episodeId=${episode.id}`;
+    window.history.replaceState({}, '', newUrl);
+    setCurrentEpisodeIndex(allEpisodes.findIndex(ep => ep.id === episode.id));
+    setStreamUrl(videoUrl);
+    setTitle(`${contentData?.title || 'Series'} - ${episode.seasonName} - ${episode.title}`);
+  };
 
-      if (seasonsError) {
-        console.error('Error fetching seasons for navigation:', seasonsError);
-        return;
-      }
-
-
-
-      // Then get episodes for each season
-      const seasonsWithEpisodes = [];
-
-      for (const season of seasons || []) {
-        const { data: episodes, error: episodesError } = await supabase
-          .from('episodes')
-          .select(`
-            id,
-            title,
-            published,
-            premium,
-            episode_number,
-            thumbnail_url
-          `)
-          .eq('season_id', season.id)
-          .eq('published', true)
-          .order('episode_number', { ascending: true });
-
-        if (episodesError) {
-          console.error(`Error fetching episodes for season ${season.id}:`, episodesError);
-          continue;
-        }
-
-        seasonsWithEpisodes.push({
-          ...season,
-          episodes: episodes || []
-        });
-      }
-
-
-
-      // Flatten all episodes with season info
-      const allEpisodesArray: EpisodeWithSeason[] = [];
-      let currentIndex = -1;
-
-      seasonsWithEpisodes.forEach(season => {
-        if (season.episodes) {
-          season.episodes
-            .filter((ep: any) => ep.published)
-            .forEach((episode: any) => {
-              const episodeWithSeason: EpisodeWithSeason = {
-                ...episode,
-                seasonName: season.name || `Season ${season.order}`,
-                seasonOrder: season.order
-              };
-
-              if (episode.id === currentEpisodeId) {
-                currentIndex = allEpisodesArray.length;
-              }
-
-              allEpisodesArray.push(episodeWithSeason);
-            });
-        }
-      });
-
-      setAllEpisodes(allEpisodesArray);
-      setCurrentEpisodeIndex(currentIndex);
-    } catch (error) {
-      console.error('Error fetching all episodes:', error);
+  // Spend a free-watch credit, then start playback. Returns an error message or null.
+  const handleUseFreeWatch = async (): Promise<string | null> => {
+    if (!freeWatch) return null;
+    const redeem = await redeemFreeWatch(freeWatch.type, freeWatch.id);
+    if (!redeem.ok) {
+      if (redeem.reason === 'auth_required') { setFreeWatch(null); setShowAuthModal(true); return null; }
+      if (redeem.balance) setFreeWatch({ ...freeWatch, balance: redeem.balance });
+      return redeem.message || 'Could not use your free watch. Please try again.';
     }
+    const stream = await requestStream(freeWatch.type, freeWatch.id);
+    if (!stream.ok) return stream.message || 'Unlocked, but the video could not be loaded. Please try again.';
+
+    if (freeWatch.episode) {
+      playEpisode(freeWatch.episode, stream.url);
+    } else {
+      streamFetchedRef.current = `${contentId}-${contentType}-${episodeId ?? 'none'}`;
+      setStreamUrl(stream.url);
+    }
+    setFreeWatch(null);
+    return null;
   };
 
   // Switch to episode directly without page navigation
@@ -297,36 +243,31 @@ export default function PlayerContent() {
       setSwitchingEpisode(true);
       setError(null);
 
-      // Check authentication for episode
+      // Sign-in is checked here; premium access is decided by the server
       const authCheck = checkAuth(episode.premium);
-      if (!authCheck.allowed) {
+      if (!authCheck.allowed && authCheck.reason !== 'premium_required') {
         setShowAuthModal(true);
         setSwitchingEpisode(false);
         return;
       }
 
-      // Update URL without navigation
-      const newUrl = `/player?id=${seriesId || contentId}&type=series&episodeId=${episode.id}`;
-      window.history.replaceState({}, '', newUrl);
-
       // SECURITY: Fetch video URL from secure API
-      const streamData = await getEpisodeStream(seriesId || contentId || '', episode.seasonOrder || 1, episode.episode_number);
+      const key = episodeKey(seriesId || contentId || '', episode.seasonOrder || 1, episode.episode_number);
+      const stream = await requestStream('episode', key);
 
-      if (!streamData || !streamData.video_url) {
-        setError('This episode is not available for watching');
+      if (!stream.ok) {
+        if (stream.reason === 'premium_required') {
+          setFreeWatch({ type: 'episode', id: key, title: episode.title, balance: stream.freeWatch, episode });
+        } else if (stream.reason === 'auth_required') {
+          setShowAuthModal(true);
+        } else {
+          setError('This episode is not available for watching');
+        }
         setSwitchingEpisode(false);
         return;
       }
-      
-      const videoUrl = streamData.video_url;
 
-      // Update current episode index
-      const newIndex = allEpisodes.findIndex(ep => ep.id === episode.id);
-      setCurrentEpisodeIndex(newIndex);
-
-      // Update stream URL and title
-      setStreamUrl(videoUrl);
-      setTitle(`${contentData?.title || 'Series'} - ${episode.seasonName} - ${episode.title}`);
+      playEpisode(episode, stream.url);
       setSwitchingEpisode(false);
 
     } catch (err) {
@@ -377,20 +318,28 @@ export default function PlayerContent() {
       : null;
   };
 
+  // Download an episode from the list. The tab is opened synchronously
+  // (popup blockers allow it), then pointed at the signed URL once the
+  // server has checked the user's plan allows downloads.
+  const handleEpisodeDownload = async (episode: EpisodeWithSeason) => {
+    const tab = window.open('', '_blank');
+    const result = await requestDownloadUrl({
+      type: 'episode', id: seriesId || contentId || '', season: episode.seasonOrder || 1, episode: episode.episode_number,
+    });
+    if (result.ok) {
+      if (tab) tab.location.href = result.url;
+      else window.location.href = result.url;
+      return;
+    }
+    tab?.close();
+    if (result.reason === 'auth_required') setShowAuthModal(true);
+    else if (result.reason === 'upgrade_required') router.push('/payment');
+    else setError(result.message || 'Could not prepare the download. Please try again.');
+  };
+
   // Navigate to specific episode from list
   const handleEpisodeSelect = (episode: EpisodeWithSeason) => {
     switchToEpisode(episode);
-  };
-
-  const handleVideoError = (error: any) => {
-    console.error('Video player error:', error?.message || 'Unknown');
-    console.error('Content Type:', contentType);
-    setError('Failed to play video. Check console for details.');
-  };
-
-  const handleVideoLoad = () => {
-    console.log('Video loaded successfully');
-    setError(null);
   };
 
   if (loading) {
@@ -481,11 +430,7 @@ export default function PlayerContent() {
           key={`player-${streamUrl}`}
           src={streamUrl}
           title={title}
-          onError={handleVideoError}
-          onLoad={handleVideoLoad}
           onEnded={handleVideoEnd}
-          subscriptionPlan={profile?.subscription || null}
-          isPremiumContent={contentData?.premium || false}
           episodes={allEpisodes}
           currentEpisodeIndex={currentEpisodeIndex}
           onEpisodeSelect={handleEpisodeSelect}
@@ -542,18 +487,22 @@ export default function PlayerContent() {
                   {allEpisodes.map((episode, index) => {
                     const isCurrentEpisode = index === currentEpisodeIndex;
                     const isPremiumEpisode = episode.premium;
-                    const canAccess = checkAuth(isPremiumEpisode).allowed;
+                    const access = checkAuth(isPremiumEpisode);
+                    const canAccess = access.allowed;
+                    // Premium-locked episodes stay tappable: the server may have
+                    // a free-watch unlock for them, or we offer one.
+                    const canTap = canAccess || access.reason === 'premium_required';
 
                     return (
                       <div
                         key={episode.id}
                         className={`group p-2 rounded cursor-pointer transition-colors ${isCurrentEpisode
                           ? 'bg-[#E50914]/20 border border-[#E50914]/30'
-                          : canAccess
+                          : canTap
                             ? 'hover:bg-gray-800'
                             : 'opacity-60'
                           }`}
-                        onClick={() => canAccess && handleEpisodeSelect(episode)}
+                        onClick={() => canTap && handleEpisodeSelect(episode)}
                       >
                         <div className="flex items-center gap-3">
                           {/* Episode Thumbnail */}
@@ -607,7 +556,7 @@ export default function PlayerContent() {
                               </div>
                               {!canAccess && (
                                 <div className="text-xs text-red-400">
-                                  {isPremiumEpisode ? 'Premium Required' : 'Login Required'}
+                                  {access.reason === 'premium_required' ? 'Premium · tap to watch free or subscribe' : 'Login Required'}
                                 </div>
                               )}
                             </div>
@@ -618,11 +567,7 @@ export default function PlayerContent() {
                                 className="opacity-0 group-hover:opacity-100 p-2 text-gray-400 hover:text-white transition-opacity shrink-0"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  const cleanTitle = episode.title ? episode.title.replace(/[^a-zA-Z0-9\s\-_.]/g, '').trim() : 'episode';
-                                  const filename = `${cleanTitle}.mp4`;
-                                  // The API route redirects to the signed S3 URL which enforces the download
-                                  const proxyUrl = `/api/download?id=${seriesId || contentId}&type=episode&season=${episode.seasonOrder}&episode=${episode.episode_number}&filename=${encodeURIComponent(filename)}`;
-                                  window.open(proxyUrl, '_blank');
+                                  handleEpisodeDownload(episode);
                                 }}
                                 title="Download"
                               >
@@ -678,6 +623,16 @@ export default function PlayerContent() {
         onClose={() => setShowAuthModal(false)}
         action="play"
         requirePremium={Boolean(contentData?.premium)}
+      />
+
+      {/* Free watch (referral credit) / go premium */}
+      <FreeWatchModal
+        isOpen={!!freeWatch}
+        type={freeWatch?.type ?? 'movie'}
+        balance={freeWatch?.balance}
+        title={freeWatch?.title}
+        onUnlock={handleUseFreeWatch}
+        onClose={() => setFreeWatch(null)}
       />
 
       {/* iOS Download Modal */}

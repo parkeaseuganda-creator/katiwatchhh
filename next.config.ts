@@ -10,7 +10,7 @@ const nextConfig: NextConfig = {
     ],
     formats: ['image/avif', 'image/webp'],
   },
-  serverExternalPackages: ['ffmpeg-static', 'fluent-ffmpeg'],
+  serverExternalPackages: ['ffmpeg-static'],
   transpilePackages: ['swiper', 'artplayer', 'lucide-react', 'clsx', 'tailwind-merge'],
   
   // SEO optimizations

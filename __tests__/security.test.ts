@@ -153,92 +153,54 @@ describe('Stream API Route Security', () => {
 // ─── Video URL Protection (Phases 1-3) ──────────────────────────────────────
 
 describe('Video URL Protection', () => {
-  it('lib/api.ts listing functions must NOT include video_url in select', () => {
-    const apiPath = path.resolve(__dirname, '../lib/api.ts');
-    if (fs.existsSync(apiPath)) {
-      const content = fs.readFileSync(apiPath, 'utf-8');
-      // Must use display-only column constants
-      expect(content).toContain('MOVIE_DISPLAY_COLS');
-      expect(content).toContain('SERIES_DISPLAY_COLS');
-      // Display column definitions must NOT include video URLs
-      const movieColsMatch = content.match(/MOVIE_DISPLAY_COLS\s*=\s*`([^`]+)`/);
-      if (movieColsMatch) {
-        expect(movieColsMatch[1]).not.toContain('video_url');
-        expect(movieColsMatch[1]).not.toContain('videolink_url');
-        expect(movieColsMatch[1]).not.toContain('trailer_url');
-      }
-    }
+  const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, '..', rel), 'utf-8');
+
+  it.each([
+    'lib/api.ts',
+    'app/movies/[id]/page.tsx',
+    'app/movies/[id]/MovieDetailsClient.tsx',
+    'app/series/[id]/page.tsx',
+    'app/series/[id]/SeriesDetailsPage.tsx',
+    'app/player/PlayerContent.tsx',
+  ])('%s never selects video URLs from Supabase', (file) => {
+    const content = read(file);
+    expect(content).not.toMatch(/\.select\([^)]*(video_url|videolink_url)/);
+    expect(content).not.toMatch(/\.select\(\s*["'`]\*/);
   });
 
-  it('genre-home-supabase.ts must NOT use select(*) for movies', () => {
-    const genrePath = path.resolve(__dirname, '../lib/genre-home-supabase.ts');
-    if (fs.existsSync(genrePath)) {
-      const content = fs.readFileSync(genrePath, 'utf-8');
-      // Should use safe columns, not select('*')
-      expect(content).not.toMatch(/\.select\(`\*,?\s*vjs/);
-      expect(content).toContain('MOVIE_SAFE_COLS');
-    }
+  it('browser stream requests go through /api/get-video-url', () => {
+    expect(read('lib/api.ts')).toContain('/api/get-video-url');
   });
 
-  it('movie detail page must NOT query video_url from Supabase', () => {
-    const moviePagePath = path.resolve(__dirname, '../app/movies/[id]/page.tsx');
-    if (fs.existsSync(moviePagePath)) {
-      const content = fs.readFileSync(moviePagePath, 'utf-8');
-      // Must NOT have select("*") or select with video_url
-      expect(content).not.toMatch(/\.select\(\s*["']\*,?\s*vjs/);
-      // Must use the secure API to get video URLs
-      expect(content).toContain('/api/get-video-url');
-    }
-  });
-
-  it('series detail page must NOT query episode video_url from Supabase', () => {
-    const seriesPagePath = path.resolve(__dirname, '../app/series/[id]/page.tsx');
-    if (fs.existsSync(seriesPagePath)) {
-      const content = fs.readFileSync(seriesPagePath, 'utf-8');
-      // Episodes must use display-only columns
-      expect(content).toContain('EPISODE_DISPLAY_COLS');
-      // Must use the secure API to get video URLs
-      expect(content).toContain('/api/get-video-url');
-    }
-  });
-
-  it('PlayerContent must NOT query video_url from Supabase', () => {
-    const playerPath = path.resolve(__dirname, '../app/player/PlayerContent.tsx');
-    if (fs.existsSync(playerPath)) {
-      const content = fs.readFileSync(playerPath, 'utf-8');
-      // Must use the secure API for video URLs
-      expect(content).toContain('/api/get-video-url');
-      // Must NOT select video_url in any Supabase query
-      expect(content).not.toMatch(/select.*video_url/);
-    }
-  });
-
-  it('secure get-video-url API route must exist and require authentication', () => {
-    const routePath = path.resolve(__dirname, '../app/api/get-video-url/route.ts');
-    expect(fs.existsSync(routePath)).toBe(true);
-    const content = fs.readFileSync(routePath, 'utf-8');
-    // Must validate Bearer token
-    expect(content).toContain('Bearer');
-    expect(content).toContain('authorization');
-    // Must check premium access
-    expect(content).toContain('premium');
-    // Must return proxied URL, not raw
-    expect(content).toContain('/api/stream');
-    // Must use service role to fetch video_url (not anon key)
-    expect(content).toContain('SUPABASE_SERVICE_ROLE_KEY');
-    // Must return 401 for missing auth
+  it('get-video-url requires a verified user and enforces the paywall', () => {
+    const content = read('app/api/get-video-url/route.ts');
+    expect(content).toContain('getRequestUser(');
     expect(content).toContain('401');
+    expect(content).toContain('getSubscriptionAccess(');
+    expect(content).toContain('hasFreeUnlock(');
   });
 
-  it('video-protection.ts must NOT have bypass/disable', () => {
-    const protPath = path.resolve(__dirname, '../lib/video-protection.ts');
+  it('getRequestUser verifies Bearer tokens with Supabase', () => {
+    const content = read('lib/server-auth.ts');
+    expect(content).toContain('Bearer ');
+    expect(content).toContain('auth.getUser(');
+  });
+
+  it('download route requires a download plan and never redirects to a caller URL', () => {
+    const content = read('app/api/download/route.ts');
+    expect(content).toContain('getRequestUser(');
+    expect(content).toContain('getSubscriptionAccess(user.id, true)');
+    expect(content).not.toMatch(/searchParams\.get\(\s*['"]url['"]\s*\)/);
+    expect(content).not.toContain('NextResponse.redirect');
+  });
+
+  it('rate-limit.ts must NOT have bypass/disable', () => {
+    const protPath = path.resolve(__dirname, '../lib/rate-limit.ts');
     if (fs.existsSync(protPath)) {
       const content = fs.readFileSync(protPath, 'utf-8');
       // Must NOT have a disabled bypass
       expect(content).not.toContain('TEMPORARILY DISABLED');
       expect(content).not.toMatch(/return\s*\{\s*allowed:\s*true\s*\}\s*;[\s\S]*\/\*.*ORIGINAL/);
-      // Must have active referrer checking
-      expect(content).toContain('checkReferrer');
       // Must have active rate limiting
       expect(content).toContain('checkRateLimit');
     }

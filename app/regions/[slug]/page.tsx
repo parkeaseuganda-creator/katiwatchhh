@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import Link from "next/link";
 import { ChevronLeft, Film, Tv, Search } from "lucide-react";
 import { getRegionContent, getRegionMovies, getRegionSeries } from "@/lib/api";
 import { NetflixCard } from "@/components/NetflixCard";
@@ -255,7 +254,7 @@ export default function RegionDetailPage() {
             {/* End of content message */}
             {!hasMore && !loadingMore && (
               <div className="text-center py-12">
-                <p className="text-gray-500">You've reached the end</p>
+                <p className="text-gray-500">You&apos;ve reached the end</p>
               </div>
             )}
           </>

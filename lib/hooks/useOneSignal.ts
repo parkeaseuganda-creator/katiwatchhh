@@ -48,7 +48,6 @@ export interface StoredNotification {
 }
 
 const STORAGE_KEY = 'katiwatch-notifications';
-const MAX_STORED = 50;
 
 // Notification storage utilities
 export function getStoredNotifications(): StoredNotification[] {
@@ -56,13 +55,6 @@ export function getStoredNotifications(): StoredNotification[] {
   try {
     return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
   } catch { return []; }
-}
-
-export function saveNotification(notif: StoredNotification) {
-  const existing = getStoredNotifications();
-  if (existing.find(n => n.id === notif.id)) return;
-  const updated = [notif, ...existing].slice(0, MAX_STORED);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
 }
 
 export function markAllRead() {
