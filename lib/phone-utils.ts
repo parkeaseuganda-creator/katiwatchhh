@@ -5,7 +5,7 @@
  * provider detection. Does NOT import any server-side dependencies.
  * 
  * Supported Providers (per MakyPay API docs):
- * - MTN Mobile Money: 077, 078, 076, 079
+ * - MTN Mobile Money: 077, 078, 076, 039
  * - Airtel Money: 070, 074, 075
  */
 

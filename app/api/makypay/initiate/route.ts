@@ -62,12 +62,12 @@ export async function POST(request: NextRequest) {
     const description = `Subscription: ${String(plan.name).trim()}`;
 
     // Webhook URL so the subscription activates even if the user closes the page.
-    // MAKYPAY_WEBHOOK_SECRET is appended so the webhook can reject forged calls.
     // Use the request origin (www.katiwatch.com): the apex domain answers with
     // a 308 redirect, which many webhook senders do not follow.
     const origin = request.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'https://www.katiwatch.com';
-    const webhookSecret = process.env.MAKYPAY_WEBHOOK_SECRET;
-    const callbackUrl = `${origin}/api/makypay/webhook${webhookSecret ? `?secret=${encodeURIComponent(webhookSecret)}` : ''}`;
+    // MakyPay requires HTTPS callbacks; local http://localhost dev gets none
+    // (MakyPay could not reach it anyway) and relies on the /complete call.
+    const callbackUrl = origin.startsWith('https://') ? `${origin}/api/makypay/webhook` : undefined;
 
     const result = paymentMethod === 'card'
       ? await MakyPayService.collectCardPayment({

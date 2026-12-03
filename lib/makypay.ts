@@ -3,14 +3,16 @@ import { supabaseAdmin } from './supabase-admin';
 import { resolveFriendlyPaymentError, PaymentErrorMessages } from './payment-errors';
 
 /**
- * MakyPay Standard API Integration
- * Complete guide to integrating with the MakyPay domestic payment platform.
- * Process collections and disbursements via Mobile Money in Uganda.
- * 
- * Supports:
- * - MTN Mobile Money (077, 078, 076, 079)
- * - Airtel Money (070, 074, 075)
- * - Card Payments (Visa/Mastercard)
+ * MakyPay API client (https://wire.makylegacy.com/api-docs).
+ *
+ * Collections via MTN Mobile Money (077, 078, 076, 039), Airtel Money
+ * (070, 074, 075) and cards. Follows MakyPay's integration rules:
+ * - a fresh UUID v4 `reference` for every payment;
+ * - never treat the create response as paid: confirm with
+ *   GET /transactions/{uuid} (see lib/subscription-activation.ts);
+ * - on a timeout or 5xx, look the payment up by its reference before
+ *   creating a new one (the customer may already have a prompt);
+ * - errors come back in a `detail` field.
  */
 export class MakyPayService {
   private static readonly BASE_URL = 'https://wire-api.makylegacy.com/api/v1';
@@ -35,24 +37,6 @@ export class MakyPayService {
     }
     
     throw new MakyPayException('MakyPay API credentials not configured');
-  }
-
-  /**
-   * Supported Mobile Network Operators in Uganda
-   */
-  private static readonly SUPPORTED_MNOS = {
-    'mtn': 'MTN Mobile Money',
-    'airtel': 'Airtel Money',
-  };
-
-  /**
-   * Get supported Mobile Network Operators
-   */
-  static getSupportedMnos(): Array<{code: string, name: string}> {
-    return Object.entries(this.SUPPORTED_MNOS).map(([code, name]) => ({
-      code,
-      name
-    }));
   }
 
   /**
@@ -142,7 +126,15 @@ export class MakyPayService {
    * Checks multiple possible fields since error format may vary.
    */
   private static extractErrorMessage(data: any, httpStatus: number): string {
+    // MakyPay documents errors as `detail`: a string, an object with a
+    // `message` (e.g. KYC_REQUIRED), or (422) a list of invalid fields.
+    const detail = data?.detail;
+    const detailMessage =
+      typeof detail === 'string' ? detail :
+      Array.isArray(detail) ? detail.map((d: any) => d?.msg || d?.message || JSON.stringify(d)).join('; ') :
+      detail?.message || null;
     return (
+      detailMessage ||
       data?.message ||
       data?.error ||
       data?.data?.message ||
@@ -150,6 +142,95 @@ export class MakyPayService {
       (typeof data?.errors === 'string' ? data.errors : null) ||
       `API request failed with status ${httpStatus}`
     );
+  }
+
+  /** Parse a MakyPay response body, tolerating non-JSON error pages. */
+  private static async readJson(response: Response, label: string): Promise<any> {
+    if (typeof response.text !== 'function') return response.json();
+    const text = await response.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      console.error(`${label}: non-JSON response`, text.substring(0, 500));
+      if (response.status === 429 || text.includes('429') || text.toLowerCase().includes('too many')) {
+        throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
+      }
+      throw new MakyPayException(`MakyPay returned invalid response (HTTP ${response.status})`);
+    }
+  }
+
+  /**
+   * Look a collection up by our reference (GET /collections/collect-money/{reference}).
+   * Returns the response body if MakyPay knows the payment, otherwise null.
+   */
+  private static async findCollectionByReference(reference: string): Promise<any | null> {
+    try {
+      const response = await fetch(
+        `${this.BASE_URL}/collections/collect-money/${encodeURIComponent(reference)}`,
+        { headers: { 'Authorization': this.getAuthHeader(), 'Accept': 'application/json' } }
+      );
+      if (!response.ok) return null;
+      const data = await response.json();
+      return data?.data?.transaction?.uuid ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * POST /collections/collect-money and return the success body.
+   * If the request times out or MakyPay answers 5xx, the payment may still
+   * have been created, so we look it up by reference first (MakyPay rule 5):
+   * creating a second one could prompt the customer twice.
+   */
+  private static async postCollection(formData: URLSearchParams, reference: string, label: string): Promise<any> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.BASE_URL}/collections/collect-money`, {
+        method: 'POST',
+        headers: {
+          'Authorization': this.getAuthHeader(),
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: formData.toString(),
+        signal: AbortSignal.timeout(25_000),
+      });
+    } catch (networkError) {
+      const existing = await this.findCollectionByReference(reference);
+      if (existing) return existing;
+      throw new MakyPayException(`Could not reach MakyPay: ${networkError}`);
+    }
+
+    if (response.status === 429) {
+      throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
+    }
+    if (response.status >= 500) {
+      const existing = await this.findCollectionByReference(reference);
+      if (existing) return existing;
+    }
+
+    const data = await this.readJson(response, label);
+    console.log(`${label} response:`, JSON.stringify(data));
+
+    if (!response.ok || data?.status !== 'success') {
+      const errorMsg = this.extractErrorMessage(data, response.status);
+      console.error(`${label} FAILED:`, { httpStatus: response.status, extractedError: errorMsg });
+      if (String(errorMsg).includes('429') || String(errorMsg).toLowerCase().includes('too many')) {
+        throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
+      }
+      throw new MakyPayException(errorMsg);
+    }
+    return data;
+  }
+
+  /**
+   * The amount to compare with the plan price. MakyPay may report
+   * `requested_amount` (what we asked for) next to `raw`, `fee` and
+   * `net_amount`; prefer it so a fee can never look like an underpayment.
+   */
+  private static amountOf(amount: any): number {
+    const value = Number(amount?.requested_amount ?? amount?.raw ?? 0);
+    return Number.isFinite(value) ? value : 0;
   }
 
   /**
@@ -193,66 +274,14 @@ export class MakyPayService {
         formData.append('callback_url', callbackUrl);
       }
 
-      console.log('MakyPay Collection Request:', {
-        phone: formattedPhone,
-        amount: intAmount,
-        provider,
-        reference: uniqueReference,
-        body: formData.toString(),
-      });
-
-      const response = await fetch(`${this.BASE_URL}/collections/collect-money`, {
-        method: 'POST',
-        headers: {
-          'Authorization': this.getAuthHeader(),
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: formData.toString(),
-      });
-
-      if (response.status === 429) {
-        throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-      }
-
-      let data: any;
-      if (typeof response.text === 'function') {
-        const responseText = await response.text();
-        try {
-          data = JSON.parse(responseText);
-        } catch {
-          console.error('MakyPay returned non-JSON response:', responseText.substring(0, 500));
-          if (response.status === 429 || responseText.includes('429') || responseText.toLowerCase().includes('too many')) {
-            throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-          }
-          throw new MakyPayException(`MakyPay returned invalid response (HTTP ${response.status})`);
-        }
-      } else {
-        data = await response.json();
-      }
-
-      console.log('MakyPay Collection Response:', JSON.stringify(data, null, 2));
-
-      if (!response.ok || data.status !== 'success') {
-        if (response.status === 429) {
-          throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-        }
-        const errorMsg = this.extractErrorMessage(data, response.status);
-        console.error('MakyPay Collection FAILED:', {
-          httpStatus: response.status,
-          fullResponse: JSON.stringify(data),
-          extractedError: errorMsg,
-        });
-        if (String(errorMsg).includes('429') || String(errorMsg).toLowerCase().includes('too many')) {
-          throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-        }
-        throw new MakyPayException(errorMsg);
-      }
+      console.log('MakyPay Collection Request:', { provider, amount: intAmount, reference: uniqueReference });
+      const data = await this.postCollection(formData, uniqueReference, 'MakyPay Collection');
 
       const result: MakyPayCollectionResult = {
         uuid: data.data.transaction.uuid,
         reference: data.data.transaction.reference,
         status: data.data.transaction.status,
-        amount: data.data.collection.amount.raw,
+        amount: this.amountOf(data.data.collection.amount),
         currency: data.data.collection.amount.currency,
         provider: data.data.collection.provider,
         phoneNumber: data.data.collection.phone_number,
@@ -306,64 +335,14 @@ export class MakyPayService {
         formData.append('callback_url', callbackUrl);
       }
 
-      console.log('MakyPay Card Collection Request:', {
-        amount: intAmount,
-        reference: uniqueReference,
-        body: formData.toString(),
-      });
-
-      const response = await fetch(`${this.BASE_URL}/collections/collect-money`, {
-        method: 'POST',
-        headers: {
-          'Authorization': this.getAuthHeader(),
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: formData.toString(),
-      });
-
-      if (response.status === 429) {
-        throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-      }
-
-      let data: any;
-      if (typeof response.text === 'function') {
-        const responseText = await response.text();
-        try {
-          data = JSON.parse(responseText);
-        } catch {
-          console.error('MakyPay Card returned non-JSON:', responseText.substring(0, 500));
-          if (response.status === 429 || responseText.includes('429') || responseText.toLowerCase().includes('too many')) {
-            throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-          }
-          throw new MakyPayException(`MakyPay returned invalid response (HTTP ${response.status})`);
-        }
-      } else {
-        data = await response.json();
-      }
-
-      console.log('MakyPay Card Collection Response:', JSON.stringify(data, null, 2));
-
-      if (!response.ok || data.status !== 'success') {
-        if (response.status === 429) {
-          throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-        }
-        const errorMsg = this.extractErrorMessage(data, response.status);
-        console.error('MakyPay Card Collection FAILED:', {
-          httpStatus: response.status,
-          fullResponse: JSON.stringify(data),
-          extractedError: errorMsg,
-        });
-        if (String(errorMsg).includes('429') || String(errorMsg).toLowerCase().includes('too many')) {
-          throw new MakyPayException(PaymentErrorMessages.TOO_MANY_ATTEMPTS);
-        }
-        throw new MakyPayException(errorMsg);
-      }
+      console.log('MakyPay Card Collection Request:', { amount: intAmount, reference: uniqueReference });
+      const data = await this.postCollection(formData, uniqueReference, 'MakyPay Card Collection');
 
       const result: MakyPayCardCollectionResult = {
         uuid: data.data.transaction.uuid,
         reference: data.data.transaction.reference,
         status: data.data.transaction.status,
-        amount: data.data.collection.amount.raw,
+        amount: this.amountOf(data.data.collection.amount),
         currency: data.data.collection.amount.currency,
         provider: data.data.collection.provider,
         redirectUrl: data.data.redirect_url,
@@ -397,71 +376,25 @@ export class MakyPayService {
         },
       });
 
-      if (response.status === 429) {
-        return {
-          uuid: transactionId,
-          reference: '',
-          status: 'processing',
-          amount: 0,
-          currency: 'UGX',
-          provider: '',
-          isCompleted: false,
-          isFailed: false,
-          isPending: true,
-          displayStatus: 'Pending',
-          errorMessage: null,
-        };
-      }
+      // Rate limited: report "still pending" so the caller just polls again.
+      if (response.status === 429) return this.pendingStatus(transactionId);
 
       let data: any;
-      if (typeof response.text === 'function') {
-        const responseText = await response.text();
-        try {
-          data = JSON.parse(responseText);
-        } catch {
-          if (response.status === 429 || responseText.includes('429')) {
-            return {
-              uuid: transactionId,
-              reference: '',
-              status: 'processing',
-              amount: 0,
-              currency: 'UGX',
-              provider: '',
-              isCompleted: false,
-              isFailed: false,
-              isPending: true,
-              displayStatus: 'Pending',
-              errorMessage: null,
-            };
-          }
-          throw new MakyPayException(`Failed to check status: HTTP ${response.status}`);
+      try {
+        data = await this.readJson(response, 'MakyPay status');
+      } catch (e) {
+        if (e instanceof MakyPayException && e.message === PaymentErrorMessages.TOO_MANY_ATTEMPTS) {
+          return this.pendingStatus(transactionId);
         }
-      } else {
-        data = await response.json();
+        throw e;
       }
 
       if (!response.ok) {
-        if (response.status === 429) {
-          return {
-            uuid: transactionId,
-            reference: '',
-            status: 'processing',
-            amount: 0,
-            currency: 'UGX',
-            provider: '',
-            isCompleted: false,
-            isFailed: false,
-            isPending: true,
-            displayStatus: 'Pending',
-            errorMessage: null,
-          };
-        }
-        throw new MakyPayException(
-          data?.message || `Failed to check status: ${response.status}`
-        );
+        throw new MakyPayException(this.extractErrorMessage(data, response.status));
       }
 
       const tx = data?.data?.transaction;
+      const collection = data?.data?.collection;
       const details = data?.data?.details;
       const status = tx?.status || 'processing';
       const rawError = tx?.error_message || tx?.failure_reason || tx?.message || details?.message || details?.error || null;
@@ -471,10 +404,10 @@ export class MakyPayService {
         uuid: tx?.uuid || transactionId,
         reference: tx?.reference || '',
         status: status,
-        amount: tx?.amount?.raw || 0,
-        currency: tx?.amount?.currency || 'UGX',
-        provider: tx?.provider || details?.provider || '',
-        providerReference: tx?.provider_reference || details?.provider_reference,
+        amount: this.amountOf(tx?.amount ?? collection?.amount),
+        currency: tx?.amount?.currency || collection?.amount?.currency || 'UGX',
+        provider: tx?.provider || collection?.provider || details?.provider || '',
+        providerReference: tx?.provider_reference || collection?.provider_reference || details?.provider_reference || undefined,
         isCompleted: status === 'completed',
         isFailed: status === 'failed',
         isPending: status === 'processing',
@@ -498,55 +431,20 @@ export class MakyPayService {
     }
   }
 
-  /**
-   * Poll for transaction completion with exponential backoff
-   */
-  static async waitForTransactionCompletion(params: {
-    transactionId: string;
-    backoffSeconds?: number[];
-    maxAttempts?: number;
-  }): Promise<MakyPayTransactionStatus> {
-    const {
-      transactionId,
-      backoffSeconds = [2, 5, 10, 20, 30, 60],
-      maxAttempts = 10
-    } = params;
-
-    let lastResult: MakyPayTransactionStatus | null = null;
-    let attempts = 0;
-
-    for (const seconds of backoffSeconds) {
-      if (attempts >= maxAttempts) break;
-
-      await new Promise(resolve => setTimeout(resolve, seconds * 1000));
-      attempts++;
-
-      try {
-        lastResult = await this.checkTransactionStatus(transactionId);
-
-        // Update database with latest status
-        await this.updateTransactionStatus(
-          transactionId,
-          lastResult.status,
-          null
-        );
-
-        // Check if transaction is complete
-        if (lastResult.isCompleted || lastResult.isFailed) {
-          return lastResult;
-        }
-      } catch (e) {
-        console.error('Error checking transaction status:', e);
-        // Continue polling on errors
-      }
-    }
-
-    // Return last result or timeout status
-    if (lastResult) {
-      return lastResult;
-    }
-
-    throw new MakyPayException('Transaction timeout - status check failed');
+  private static pendingStatus(transactionId: string): MakyPayTransactionStatus {
+    return {
+      uuid: transactionId,
+      reference: '',
+      status: 'processing',
+      amount: 0,
+      currency: 'UGX',
+      provider: '',
+      isCompleted: false,
+      isFailed: false,
+      isPending: true,
+      displayStatus: 'Pending',
+      errorMessage: null,
+    };
   }
 
   // Subscription activation lives in lib/subscription-activation.ts
@@ -678,37 +576,10 @@ export class MakyPayService {
   }
 
   /**
-   * Get transaction history for a user
-   */
-  static async getTransactionHistory(userId: string): Promise<MakyPayTransaction[]> {
-    try {
-      const { data, error } = await supabase
-        .from('makypay_transactions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        console.error('Failed to get transaction history:', error);
-        return [];
-      }
-
-      return data || [];
-    } catch (e) {
-      console.error('Failed to get transaction history:', e);
-      return [];
-    }
-  }
-
-  /**
    * Generate UUID v4
    */
   private static generateUUID(): string {
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-      const r = Math.random() * 16 | 0;
-      const v = c === 'x' ? r : (r & 0x3 | 0x8);
-      return v.toString(16);
-    });
+    return crypto.randomUUID();
   }
 
   /**
@@ -787,23 +658,6 @@ export interface MakyPayTransactionStatus {
   isPending: boolean;
   displayStatus: string;
   errorMessage?: string | null;
-}
-
-export interface MakyPayTransaction {
-  id: string;
-  user_id: string;
-  uuid: string;
-  reference: string;
-  amount: number;
-  currency: string;
-  phone_number?: string;
-  provider: string;
-  status: string;
-  description: string;
-  redirect_url?: string;
-  error_message?: string;
-  created_at: string;
-  updated_at: string;
 }
 
 /**

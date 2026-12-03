@@ -10,7 +10,9 @@ import { activateMakyPayTransaction, isValidTransactionId } from '@/lib/subscrip
  * transaction X". The payload's status is never written to the database
  * directly: we ask the MakyPay API for the real status and act on that.
  * A forged webhook can therefore neither activate a subscription nor
- * mark someone else's payment as completed/failed.
+ * mark someone else's payment as completed/failed. This is the check
+ * MakyPay's docs recommend ("treat webhooks as signals only"); MakyPay does
+ * not sign webhooks, so there is no signature or secret to verify.
  *
  * Supported events:
  * - collection.completed: Payment received successfully -> activate
@@ -19,19 +21,6 @@ import { activateMakyPayTransaction, isValidTransactionId } from '@/lib/subscrip
  */
 export async function POST(request: NextRequest) {
   try {
-    // Shared secret (defence in depth). /api/makypay/initiate appends
-    // ?secret=<MAKYPAY_WEBHOOK_SECRET> to the callback URL it gives MakyPay.
-    const webhookSecret = process.env.MAKYPAY_WEBHOOK_SECRET;
-    if (webhookSecret) {
-      const providedSecret = request.nextUrl.searchParams.get('secret');
-      if (providedSecret !== webhookSecret) {
-        console.error('MakyPay Webhook: Invalid or missing secret');
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
-      }
-    } else {
-      console.warn('MakyPay Webhook: MAKYPAY_WEBHOOK_SECRET is not set — relying on upstream verification only');
-    }
-
     const body = await request.json().catch(() => null);
     const eventType: string | undefined = body?.event_type;
     const transactionUuid: unknown = body?.transaction?.uuid;

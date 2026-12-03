@@ -615,3 +615,63 @@ describe('UUID v4 generation', () => {
     expect(body.get('reference')).toBe(customRef);
   });
 });
+
+// ─── Rules from the MakyPay API docs ────────────────────────────────────────
+
+describe('MakyPay documented behaviour', () => {
+  const collectParams = { userId: 'user-123', phoneNumber: '0771234567', amount: 5000, description: 'Test' };
+  const successBody = (overrides: Record<string, unknown> = {}) => ({
+    status: 'success',
+    data: {
+      transaction: { uuid: 'tx-1', reference: 'ref-1', status: 'processing' },
+      collection: {
+        amount: { formatted: '5,000.00', raw: 5000, currency: 'UGX', ...overrides },
+        provider: 'mtn',
+        phone_number: '256771234567',
+      },
+    },
+  });
+
+  it('shows the message from the documented `detail` error field', async () => {
+    const { MakyPayService } = await loadServiceWithEnv({ MAKYPAY_BASE64_AUTH: 'dGVzdDp0ZXN0' });
+    const body = { detail: { status: 'error', error_code: 'KYC_REQUIRED', message: 'Complete KYC first' } };
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false, status: 403, text: () => Promise.resolve(JSON.stringify(body)), json: () => Promise.resolve(body),
+    });
+    await expect(MakyPayService.collectMobileMoney(collectParams)).rejects.toThrow('Complete KYC first');
+  });
+
+  it('looks the payment up by reference after a 5xx instead of failing', async () => {
+    const { MakyPayService } = await loadServiceWithEnv({ MAKYPAY_BASE64_AUTH: 'dGVzdDp0ZXN0' });
+    const found = successBody();
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 502, text: () => Promise.resolve('Bad gateway'), json: () => Promise.reject(new Error('html')) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve(found) });
+
+    const result = await MakyPayService.collectMobileMoney(collectParams);
+    expect(result.uuid).toBe('tx-1');
+
+    const [postUrl] = (globalThis.fetch as any).mock.calls[0];
+    const reference = new URLSearchParams((globalThis.fetch as any).mock.calls[0][1].body).get('reference');
+    const [lookupUrl] = (globalThis.fetch as any).mock.calls[1];
+    expect(postUrl).toMatch(/\/collections\/collect-money$/);
+    expect(lookupUrl).toMatch(new RegExp(`/collections/collect-money/${reference}$`));
+  });
+
+  it('looks the payment up by reference after a network timeout', async () => {
+    const { MakyPayService } = await loadServiceWithEnv({ MAKYPAY_BASE64_AUTH: 'dGVzdDp0ZXN0' });
+    globalThis.fetch = vi.fn()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ ok: false, status: 404, json: () => Promise.resolve({ detail: 'Not found' }) });
+
+    await expect(MakyPayService.collectMobileMoney(collectParams)).rejects.toThrow('Could not reach MakyPay');
+    expect((globalThis.fetch as any).mock.calls).toHaveLength(2);
+  });
+
+  it('uses requested_amount (not the fee-reduced amount) when MakyPay reports it', async () => {
+    const { MakyPayService } = await loadServiceWithEnv({ MAKYPAY_BASE64_AUTH: 'dGVzdDp0ZXN0' });
+    globalThis.fetch = mockFetchSuccess(successBody({ raw: 4850, requested_amount: 5000, fee: 150, net_amount: 4850 }));
+    const result = await MakyPayService.collectMobileMoney(collectParams);
+    expect(result.amount).toBe(5000);
+  });
+});

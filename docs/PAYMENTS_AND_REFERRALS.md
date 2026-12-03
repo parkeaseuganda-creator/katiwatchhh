@@ -10,7 +10,7 @@ and how the "Share & Watch Free" referral program works.
 | 1 | `POST /api/makypay/initiate` | Signed-in user sends `{ planId, phoneNumber, paymentMethod: "mobile_money" }`. The price is read from the `plans` table on the server, never from the browser. MakyPay sends a payment prompt to the phone. |
 | 2 | `POST /api/makypay/status` | The payment page polls until the payment succeeds or fails. |
 | 3 | `POST /api/makypay/complete` | Sends `{ transactionId }`. The route checks that the transaction belongs to the user, confirms with MakyPay that it was paid, then activates. |
-| 3b | `POST /api/makypay/webhook?secret=…` | MakyPay calls this when payment completes, so the plan activates even if the user closed the page. |
+| 3b | `POST /api/makypay/webhook` | MakyPay calls this (the `callback_url` sent in step 1) when payment completes, so the plan activates even if the user closed the page. MakyPay does not sign webhooks, so the route ignores the payload's status and asks MakyPay for the real one (`GET /transactions/{uuid}`), as MakyPay's docs recommend. |
 
 Both 3 and 3b end in `lib/subscription-activation.ts`, which calls the database
 function `activate_makypay_transaction`. That function is the only place that
@@ -58,7 +58,6 @@ All referral functions can be called with the service role only.
 | Variable | Used for |
 |----------|----------|
 | `MAKYPAY_API_KEY`, `MAKYPAY_API_SECRET` (or `MAKYPAY_BASE64_AUTH`) | MakyPay API |
-| `MAKYPAY_WEBHOOK_SECRET` | Rejects forged webhook calls. Set this. |
 | `REFERRAL_HASH_SALT` | Salt for the visitor hash. Any long random string; keep it stable. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-side database access (activation, referrals, access checks) |
 
@@ -66,5 +65,5 @@ All referral functions can be called with the service role only.
 
 1. Run the migrations in `supabase/migrations/` in filename order. At minimum, run
    `20261203000000_payment_hardening.sql` and then `20261203000001_referral_program.sql`.
-2. Set the environment variables above in Vercel.
+2. Set the environment variables above in Vercel (the MakyPay keys are under **Developers → API Keys** in the MakyPay dashboard).
 3. Deploy.
