@@ -110,27 +110,56 @@ export type DownloadResult =
   | { ok: true; url: string }
   | { ok: false; reason: 'auth_required' | 'upgrade_required' | 'error'; message?: string };
 
-/**
- * Get a signed download URL (requires a plan with downloads). Resolve this
- * BEFORE showing the "Start download" button: mobile browsers block
- * window.open() if it runs after an await.
- */
-export async function requestDownloadUrl(target: DownloadTarget): Promise<DownloadResult> {
+function downloadQuery(target: DownloadTarget, checkOnly: boolean): string {
+  const qs = new URLSearchParams({ type: target.type, id: target.id });
+  if (target.type === 'episode') {
+    qs.set('season', String(target.season));
+    qs.set('episode', String(target.episode));
+  }
+  if (checkOnly) qs.set('check', '1');
+  return qs.toString();
+}
+
+async function callDownloadApi(target: DownloadTarget, checkOnly: boolean): Promise<DownloadResult> {
   try {
-    const qs = new URLSearchParams({ type: target.type, id: target.id });
-    if (target.type === 'episode') {
-      qs.set('season', String(target.season));
-      qs.set('episode', String(target.episode));
-    }
-    const res = await fetch(`/api/download?${qs}`, { headers: await browserAuthHeaders(), cache: 'no-store' });
+    const res = await fetch(`/api/download?${downloadQuery(target, checkOnly)}`, {
+      headers: await browserAuthHeaders(),
+      cache: 'no-store',
+    });
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.url) return { ok: true, url: data.url };
+    if (res.ok && (checkOnly ? data.allowed : data.url)) return { ok: true, url: data.url ?? '' };
     if (res.status === 401) return { ok: false, reason: 'auth_required' };
     if (res.status === 403) return { ok: false, reason: 'upgrade_required', message: data.error };
     return { ok: false, reason: 'error', message: data.error };
   } catch {
     return { ok: false, reason: 'error' };
   }
+}
+
+/**
+ * Check the user may download (signed in, plan with downloads) without
+ * fetching a link. Use it before showing a download dialog.
+ */
+export function checkDownloadAccess(target: DownloadTarget): Promise<DownloadResult> {
+  return callDownloadApi(target, true);
+}
+
+/**
+ * Start a download from a click handler. The links Reelplexi signs expire,
+ * so the link is fetched now, not when a dialog opened. The new tab is
+ * opened synchronously, before any await, because mobile browsers block
+ * window.open() after one; it is pointed at the link once it arrives.
+ */
+export async function openDownload(target: DownloadTarget): Promise<DownloadResult> {
+  const tab = window.open('', '_blank');
+  const result = await callDownloadApi(target, false);
+  if (result.ok) {
+    if (tab) tab.location.href = result.url;
+    else window.location.href = result.url;
+  } else {
+    tab?.close();
+  }
+  return result;
 }
 
 function asStreamData(url: string) {

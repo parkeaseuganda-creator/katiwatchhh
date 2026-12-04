@@ -1,6 +1,15 @@
 
-const REELPLEXI_API_KEY = (process.env.REELPLEXI_API_KEY || process.env.NEXT_PUBLIC_REELPLEXI_API_KEY || '').replace(/[^\x20-\x7E]/g, '').trim();
 const isServer = typeof window === 'undefined';
+
+// This module also runs in the browser. Next.js copies every literal
+// `process.env.NEXT_PUBLIC_*` it finds into the browser bundle, which would
+// publish the Reelplexi master key. Reading through an alias is not inlined,
+// so the key only ever exists on the server (in the browser `env` is empty).
+// Prefer REELPLEXI_API_KEY; the NEXT_PUBLIC_ name is still read for old setups.
+const env = process.env;
+const REELPLEXI_API_KEY = isServer
+  ? (env.REELPLEXI_API_KEY || env['NEXT_PUBLIC_REELPLEXI_API_KEY'] || '').replace(/[^\x20-\x7E]/g, '').trim()
+  : '';
 const REELPLEXI_BASE_URL = isServer ? 'https://api.reelplexi.com' : '/api/reelplexi';
 
 class ReelplexiError extends Error {
@@ -10,7 +19,17 @@ class ReelplexiError extends Error {
   }
 }
 
-async function fetchReelplexi(endpoint: string, params: Record<string, string | number> = {}) {
+/**
+ * `fresh: true` skips the server data cache. Use it for endpoints that return
+ * signed, time-limited links (streams, downloads): a cached copy can be
+ * handed out after its token has expired ("token_expired"), and the cache is
+ * shared by every visitor.
+ */
+async function fetchReelplexi(
+  endpoint: string,
+  params: Record<string, string | number> = {},
+  { fresh = false }: { fresh?: boolean } = {}
+) {
   let origin = '';
   if (!isServer) {
     origin = window.location.origin || (window.location.protocol + "//" + window.location.hostname + (window.location.port ? ':' + window.location.port: ''));
@@ -38,7 +57,7 @@ async function fetchReelplexi(endpoint: string, params: Record<string, string | 
   if (isServer) {
     res = await fetch(fullUrl, {
       headers,
-      next: { revalidate: 300 }, // Cache for 5 minutes server-side
+      ...(fresh ? { cache: 'no-store' as const } : { next: { revalidate: 300 } }), // catalogue data: 5 min cache
     });
   } else {
     // Client-side: use XMLHttpRequest to bypass Next.js buggy fetch polyfills on old TVs
@@ -75,6 +94,8 @@ async function fetchReelplexi(endpoint: string, params: Record<string, string | 
     });
   }
 
+  if (isServer) warnIfQuotaLow(res.headers);
+
   if (!res.ok) {
     let message = 'Unknown API error';
     const text = await res.text();
@@ -98,6 +119,21 @@ async function fetchReelplexi(endpoint: string, params: Record<string, string | 
 
   const body = await res.json();
   return body;
+}
+
+/**
+ * Reelplexi's limit is per month (429 RATE_LIMIT_EXCEEDED = monthly limit
+ * hit). Every response carries X-RateLimit-* headers; warn in the server log
+ * well before the quota runs out, because then streams and downloads stop.
+ */
+let lastQuotaWarning = 0;
+function warnIfQuotaLow(headers: Headers | undefined) {
+  const limit = Number(headers?.get?.('X-RateLimit-Limit'));
+  const remaining = Number(headers?.get?.('X-RateLimit-Remaining'));
+  if (!limit || !Number.isFinite(remaining) || remaining > limit * 0.1) return;
+  if (Date.now() - lastQuotaWarning < 10 * 60_000) return;
+  lastQuotaWarning = Date.now();
+  console.warn(`Reelplexi quota low: ${remaining}/${limit} requests left this month (resets ${headers?.get?.('X-RateLimit-Reset') || 'unknown'})`);
 }
 
 // Helpers
@@ -501,7 +537,7 @@ export async function getReelplexiSeriesTrailers(id: string) {
 
 export async function getReelplexiMovieStream(id: string) {
   try {
-    const res = await fetchReelplexi(`/v1/movies/${id}/stream`);
+    const res = await fetchReelplexi(`/v1/movies/${id}/stream`, {}, { fresh: true });
     const streamData = res.data || res;
     const url = streamData.stream_url || streamData.video_url || streamData.proxy_url || streamData.url;
     return {
@@ -516,7 +552,7 @@ export async function getReelplexiMovieStream(id: string) {
 
 export async function getReelplexiEpisodeStream(seriesId: string, season: number, episode: number) {
   try {
-    const res = await fetchReelplexi(`/v1/series/${seriesId}/seasons/${season}/episodes/${episode}/stream`);
+    const res = await fetchReelplexi(`/v1/series/${seriesId}/seasons/${season}/episodes/${episode}/stream`, {}, { fresh: true });
     const streamData = res.data || res;
     const url = streamData.stream_url || streamData.video_url || streamData.proxy_url || streamData.url;
     return {
@@ -531,7 +567,7 @@ export async function getReelplexiEpisodeStream(seriesId: string, season: number
 
 export async function getReelplexiMovieDownloadUrl(id: string) {
   try {
-    const res = await fetchReelplexi(`/v1/download/movie/${id}`);
+    const res = await fetchReelplexi(`/v1/download/movie/${id}`, {}, { fresh: true });
     return res.download_url as string;
   } catch (e: any) {
     console.error('Error fetching movie download URL:', e);
@@ -541,7 +577,7 @@ export async function getReelplexiMovieDownloadUrl(id: string) {
 
 export async function getReelplexiEpisodeDownloadUrl(seriesId: string, season: number, episode: number) {
   try {
-    const res = await fetchReelplexi(`/v1/download/tv/${seriesId}/${season}/${episode}`);
+    const res = await fetchReelplexi(`/v1/download/tv/${seriesId}/${season}/${episode}`, {}, { fresh: true });
     return res.download_url as string;
   } catch (e: any) {
     console.error('Error fetching episode download URL:', e);
@@ -628,7 +664,7 @@ export async function searchReelplexiEnglishMovies(query: string, page = 1, perP
 
 export async function getReelplexiEnglishMovieDownloads(tmdbId: string) {
   try {
-    const res = await fetchReelplexi(`/v1/english-movies/${tmdbId}/downloads`);
+    const res = await fetchReelplexi(`/v1/english-movies/${tmdbId}/downloads`, {}, { fresh: true });
     const rawLinks = res.links || res.downloads || [];
     return {
       title: asString(res.title) || '',
@@ -780,7 +816,7 @@ export async function getReelplexiEnglishSeriesSeason(tmdbId: string, seasonNumb
 
 export async function getReelplexiEnglishEpisodeDownloads(tmdbId: string, seasonNumber: number, episodeNumber: number) {
   try {
-    const res = await fetchReelplexi(`/v1/english-series/${tmdbId}/seasons/${seasonNumber}/episodes/${episodeNumber}/downloads`);
+    const res = await fetchReelplexi(`/v1/english-series/${tmdbId}/seasons/${seasonNumber}/episodes/${episodeNumber}/downloads`, {}, { fresh: true });
     const rawLinks = res.downloads || res.links || [];
     return {
       title: asString(res.series_title) || asString(res.title) || '',

@@ -8,11 +8,12 @@ import { Button } from './ui/button';
 interface IOSDownloadModalProps {
   isOpen: boolean;
   onClose: () => void;
-  downloadUrl: string;
+  /** Called from the button click; must open the tab before any await. */
+  onStart: () => void;
   filename: string;
 }
 
-export function IOSDownloadModal({ isOpen, onClose, downloadUrl, filename }: IOSDownloadModalProps) {
+export function IOSDownloadModal({ isOpen, onClose, onStart, filename }: IOSDownloadModalProps) {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -86,7 +87,7 @@ export function IOSDownloadModal({ isOpen, onClose, downloadUrl, filename }: IOS
           </Button>
           <Button
             onClick={() => {
-              window.open(downloadUrl, '_blank');
+              onStart();
               onClose();
             }}
             className="flex-1 bg-[#E50914] hover:bg-[#b80710] text-white"

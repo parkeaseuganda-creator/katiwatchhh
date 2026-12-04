@@ -186,6 +186,33 @@ describe('Video URL Protection', () => {
     expect(content).toContain('auth.getUser(');
   });
 
+  it('signed stream and download links are never served from the cache', () => {
+    const content = read('lib/reelplexi.ts');
+    const calls = content.match(/fetchReelplexi\(`\/v1\/(download\/|movies\/\$\{id\}\/stream|series\/[^`]*\/stream)[^\n]*/g) || [];
+    expect(calls).toHaveLength(4);
+    for (const call of calls) expect(call).toContain('{ fresh: true }');
+  });
+
+  it('English download links are never served from the cache', () => {
+    const content = read('lib/reelplexi.ts');
+    const calls = content.match(/fetchReelplexi\(`\/v1\/english-[^`]*\/downloads`[^\n]*/g) || [];
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call).toContain('{ fresh: true }');
+  });
+
+  it('the Reelplexi API key is never read through a NEXT_PUBLIC_ literal (it would be bundled)', () => {
+    expect(read('lib/reelplexi.ts')).not.toContain('process.env.NEXT_PUBLIC_REELPLEXI_API_KEY');
+  });
+
+  it('download links are fetched at click time, not held in a dialog', () => {
+    expect(read('components/IOSDownloadModal.tsx')).not.toContain('downloadUrl');
+    for (const page of ['app/movies/[id]/MovieDetailsClient.tsx', 'app/series/[id]/SeriesDetailsPage.tsx']) {
+      const content = read(page);
+      expect(content).toContain('checkDownloadAccess(');
+      expect(content).toContain('openDownload(');
+    }
+  });
+
   it('download route requires a download plan and never redirects to a caller URL', () => {
     const content = read('app/api/download/route.ts');
     expect(content).toContain('getRequestUser(');

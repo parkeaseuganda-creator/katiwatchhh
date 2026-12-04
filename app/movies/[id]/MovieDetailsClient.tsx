@@ -16,6 +16,7 @@ import { Play, Download, Check, ThumbsUp, Share2 } from "lucide-react";
 import { useUserPreferences } from "@/lib/hooks/useUserPreferences";
 import FreeWatchModal from "@/components/FreeWatchModal";
 import type { FreeWatchBalance } from "@/lib/referral-config";
+import { openDownload, type DownloadResult } from "@/lib/api";
 
 export default function MovieDetailsClient() {
   const params = useParams();
@@ -32,7 +33,7 @@ export default function MovieDetailsClient() {
   const [trailerUrl, setTrailerUrl] = useState("");
   const [streamUrl, setStreamUrl] = useState("");
   const [showIOSDownloadModal, setShowIOSDownloadModal] = useState(false);
-  const [iosDownloadInfo, setIOSDownloadInfo] = useState<{ url: string; filename: string } | null>(null);
+  const [downloadFilename, setDownloadFilename] = useState("");
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authAction, setAuthAction] = useState<"play" | "download">("play");
   const [activeTab, setActiveTab] = useState<"more" | "cast">("more");
@@ -147,19 +148,29 @@ export default function MovieDetailsClient() {
     if (!movie) return;
     if (!user?.id) { setAuthAction("download"); setShowAuthModal(true); return; }
 
-    // The server checks the subscription + plan download permission.
+    // Plan check only; the signed link is fetched when the user clicks
+    // "Start Download" (it expires, so it must not sit in the dialog).
     const api = await import("@/lib/api");
-    const result = await api.requestDownloadUrl({ type: "movie", id: movie.id });
-    if (!result.ok) {
-      if (result.reason === "auth_required") { setAuthAction("download"); setShowAuthModal(true); }
-      else if (result.reason === "upgrade_required") router.push("/payment");
-      else alert(result.message || "Could not prepare the download. Please try again.");
-      return;
-    }
+    const access = await api.checkDownloadAccess({ type: "movie", id: movie.id });
+    if (!handleDownloadFailure(access)) return;
 
     const clean = movie.title?.replace(/[^a-zA-Z0-9\s\-_.]/g, "").trim() || "video";
-    setIOSDownloadInfo({ url: result.url, filename: clean + ".mp4" });
+    setDownloadFilename(clean + ".mp4");
     setShowIOSDownloadModal(true);
+  };
+
+  /** Returns true if the result is OK; otherwise shows the right prompt. */
+  const handleDownloadFailure = (result: DownloadResult): boolean => {
+    if (result.ok) return true;
+    if (result.reason === "auth_required") { setAuthAction("download"); setShowAuthModal(true); }
+    else if (result.reason === "upgrade_required") router.push("/payment");
+    else alert(result.message || "Could not prepare the download. Please try again.");
+    return false;
+  };
+
+  const startDownload = () => {
+    if (!movie) return;
+    openDownload({ type: "movie", id: movie.id }).then(handleDownloadFailure);
   };
 
   useEffect(() => {
@@ -355,12 +366,9 @@ export default function MovieDetailsClient() {
 
       <IOSDownloadModal
         isOpen={showIOSDownloadModal}
-        onClose={() => {
-          setShowIOSDownloadModal(false);
-          setIOSDownloadInfo(null);
-        }}
-        downloadUrl={iosDownloadInfo?.url || ''}
-        filename={iosDownloadInfo?.filename || ''}
+        onClose={() => setShowIOSDownloadModal(false)}
+        onStart={startDownload}
+        filename={downloadFilename}
       />
 
       {/* Download Modal - Global Viewport Centered */}

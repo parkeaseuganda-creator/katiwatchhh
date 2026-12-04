@@ -10,7 +10,7 @@ import { useAuth } from '@/components/AuthProvider';
 import AuthRequiredModal, { useAuthCheck } from '@/components/AuthRequiredModal';
 import { IOSDownloadModal } from '@/components/IOSDownloadModal';
 import { EpisodeWithSeason } from '@/lib/supabase';
-import { getMovieById, getSeriesById, getEpisodes, requestStream, redeemFreeWatch, requestDownloadUrl } from "@/lib/api";
+import { getMovieById, getSeriesById, getEpisodes, requestStream, redeemFreeWatch, openDownload } from "@/lib/api";
 import FreeWatchModal from '@/components/FreeWatchModal';
 import { episodeKey, type FreeWatchBalance, type FreeWatchType } from '@/lib/referral-config';
 import { isIOSDevice } from '@/lib/device-utils';
@@ -318,20 +318,14 @@ export default function PlayerContent() {
       : null;
   };
 
-  // Download an episode from the list. The tab is opened synchronously
-  // (popup blockers allow it), then pointed at the signed URL once the
-  // server has checked the user's plan allows downloads.
+  // Download an episode from the list. openDownload opens the tab inside the
+  // click, then fetches a fresh signed link once the server has checked the
+  // user's plan allows downloads.
   const handleEpisodeDownload = async (episode: EpisodeWithSeason) => {
-    const tab = window.open('', '_blank');
-    const result = await requestDownloadUrl({
+    const result = await openDownload({
       type: 'episode', id: seriesId || contentId || '', season: episode.seasonOrder || 1, episode: episode.episode_number,
     });
-    if (result.ok) {
-      if (tab) tab.location.href = result.url;
-      else window.location.href = result.url;
-      return;
-    }
-    tab?.close();
+    if (result.ok) return;
     if (result.reason === 'auth_required') setShowAuthModal(true);
     else if (result.reason === 'upgrade_required') router.push('/payment');
     else setError(result.message || 'Could not prepare the download. Please try again.');
@@ -643,7 +637,7 @@ export default function PlayerContent() {
             setShowIOSDownloadModal(false);
             setIOSDownloadInfo(null);
           }}
-          downloadUrl={iosDownloadInfo.url}
+          onStart={() => window.open(iosDownloadInfo.url, '_blank')}
           filename={iosDownloadInfo.filename}
         />
       )}

@@ -17,6 +17,7 @@ import { NetflixCard } from "@/components/NetflixCard";
 import { isIOSDevice } from '@/lib/device-utils';
 import FreeWatchModal from "@/components/FreeWatchModal";
 import { episodeKey, type FreeWatchBalance } from "@/lib/referral-config";
+import { openDownload, type DownloadResult } from "@/lib/api";
 
 export default function SeriesDetailsPage() {
   const params = useParams();
@@ -35,9 +36,8 @@ export default function SeriesDetailsPage() {
   const [streamUrl, setStreamUrl] = useState<string>("");
   const [showSeasonDropdown, setShowSeasonDropdown] = useState(false);
   const [showDownloadModal, setShowDownloadModal] = useState(false);
-  const [pendingDownloadUrl, setPendingDownloadUrl] = useState<string | null>(null);
   const [showIOSDownloadModal, setShowIOSDownloadModal] = useState(false);
-  const [iosDownloadInfo, setIOSDownloadInfo] = useState<{ url: string; filename: string } | null>(null);
+  const [downloadFilename, setDownloadFilename] = useState("");
   // Premium episode, no subscription: offer a free watch (earned by sharing)
   const [freeWatch, setFreeWatch] = useState<{ episode: EpisodeWithSeason; balance?: FreeWatchBalance } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -220,33 +220,38 @@ export default function SeriesDetailsPage() {
     setSelectedEpisode(episode);
     if (!user?.id) { setAuthAction("download"); setShowAuthModal(true); return; }
 
-    // The server checks the subscription + plan download permission.
+    // Plan check only; the signed link is fetched when the user clicks
+    // "Download" (it expires, so it must not sit in the dialog).
     const api = await import("@/lib/api");
-    const result = await api.requestDownloadUrl({
-      type: "episode", id: params.id as string, season: episode.seasonOrder || 1, episode: episode.episode_number,
-    });
-    if (!result.ok) {
-      if (result.reason === "auth_required") { setAuthAction("download"); setShowAuthModal(true); }
-      else if (result.reason === "upgrade_required") router.push("/payment");
-      else alert(result.message || "Could not prepare the download. Please try again.");
-      return;
-    }
+    const access = await api.checkDownloadAccess(episodeTarget(episode));
+    if (!handleDownloadFailure(access)) return;
 
     if (isIOSDevice()) {
       const cleanTitle = (series?.title || 'video').replace(/[^a-zA-Z0-9\s\-_.]/g, '').trim();
       const cleanEp = episode.title.replace(/[^a-zA-Z0-9\s\-_.]/g, '').trim();
-      setIOSDownloadInfo({ url: result.url, filename: `${cleanTitle} - S${episode.seasonOrder}E${episode.episode_number} - ${cleanEp}.mkv` });
+      setDownloadFilename(`${cleanTitle} - S${episode.seasonOrder}E${episode.episode_number} - ${cleanEp}.mkv`);
       setShowIOSDownloadModal(true);
     } else {
-      setPendingDownloadUrl(result.url);
       setShowDownloadModal(true);
     }
   };
 
-  // Synchronous on purpose: window.open after an await is popup-blocked
+  const episodeTarget = (episode: EpisodeWithSeason) => ({
+    type: "episode" as const, id: params.id as string, season: episode.seasonOrder || 1, episode: episode.episode_number,
+  });
+
+  /** Returns true if the result is OK; otherwise shows the right prompt. */
+  const handleDownloadFailure = (result: DownloadResult): boolean => {
+    if (result.ok) return true;
+    if (result.reason === "auth_required") { setAuthAction("download"); setShowAuthModal(true); }
+    else if (result.reason === "upgrade_required") router.push("/payment");
+    else alert(result.message || "Could not prepare the download. Please try again.");
+    return false;
+  };
+
+  // Called from the button click: openDownload opens the tab before awaiting.
   const handleDownloadNow = () => {
-    if (pendingDownloadUrl) window.open(pendingDownloadUrl, '_blank');
-    setPendingDownloadUrl(null);
+    if (selectedEpisode) openDownload(episodeTarget(selectedEpisode)).then(handleDownloadFailure);
     setShowDownloadModal(false);
   };
 
@@ -582,12 +587,9 @@ export default function SeriesDetailsPage() {
 
       <IOSDownloadModal
         isOpen={showIOSDownloadModal}
-        onClose={() => {
-          setShowIOSDownloadModal(false);
-          setIOSDownloadInfo(null);
-        }}
-        downloadUrl={iosDownloadInfo?.url || ''}
-        filename={iosDownloadInfo?.filename || ''}
+        onClose={() => setShowIOSDownloadModal(false)}
+        onStart={handleDownloadNow}
+        filename={downloadFilename}
       />
 
       <DownloadModal

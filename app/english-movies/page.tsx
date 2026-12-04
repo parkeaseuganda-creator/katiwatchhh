@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { isSignedLinkUsable } from "@/lib/signed-link";
 import Image from "next/image";
 import { Search, Film, Download, ChevronLeft, ChevronRight, X, Star, Loader2, ArrowLeft, FileText } from "lucide-react";
 import { 
@@ -149,6 +150,8 @@ export default function EnglishMoviesPage() {
   const [selectedItem, setSelectedItem] = useState<EnglishItem | null>(null);
   const [loadingDownloads, setLoadingDownloads] = useState(false);
   const [downloads, setDownloads] = useState<DownloadOption[]>([]);
+  // When the shown links were fetched: they are signed and expire.
+  const downloadsFetchedAt = useRef(0);
   const [subtitles, setSubtitles] = useState<SubtitleOption[]>([]);
   const [downloadError, setDownloadError] = useState("");
 
@@ -443,6 +446,7 @@ export default function EnglishMoviesPage() {
         const data = await getEnglishMovieDownloads(item.tmdb_id || item.id);
         if (data && data.downloads && data.downloads.length > 0) {
           setDownloads(data.downloads as DownloadOption[]);
+          downloadsFetchedAt.current = Date.now();
           setSubtitles((data.subtitles || []) as SubtitleOption[]);
         } else {
           setDownloadError("Download links are being prepared for this title. Please try again in a few moments.");
@@ -498,6 +502,7 @@ export default function EnglishMoviesPage() {
       const data = await getEnglishEpisodeDownloads(tmdbId, seasonNum, epNum);
       if (data && data.downloads && data.downloads.length > 0) {
         setDownloads(data.downloads as DownloadOption[]);
+        downloadsFetchedAt.current = Date.now();
         setSubtitles((data.subtitles || []) as SubtitleOption[]);
       } else {
         setDownloadError(`No download links currently found for Season ${seasonNum} Episode ${epNum}.`);
@@ -507,6 +512,41 @@ export default function EnglishMoviesPage() {
       setDownloadError("Failed to fetch episode download links.");
     } finally {
       setLoadingDownloads(false);
+    }
+  };
+
+  const downloadHrefOf = (dl: DownloadOption) => {
+    const rawHref = dl.proxy_url || dl.url;
+    return rawHref?.startsWith("/") ? `https://api.reelplexi.com${rawHref}` : rawHref;
+  };
+
+  // The links are signed and expire. If the user kept the dialog open too
+  // long, fetch new ones; the tab is opened first, inside the click, because
+  // browsers block window.open() after an await.
+  const handleDownloadClick = async (e: React.MouseEvent<HTMLAnchorElement>, dl: DownloadOption) => {
+    const href = downloadHrefOf(dl);
+    if (!selectedItem || (href && isSignedLinkUsable(href, downloadsFetchedAt.current))) return;
+
+    e.preventDefault();
+    const tab = window.open("", "_blank");
+    try {
+      const id = selectedItem.tmdb_id || selectedItem.id;
+      const data = selectedItem.type === "english-series"
+        ? await getEnglishEpisodeDownloads(id, selectedSeason, selectedEpisode)
+        : await getEnglishMovieDownloads(id);
+      const fresh = (data?.downloads || []) as DownloadOption[];
+      setDownloads(fresh);
+      downloadsFetchedAt.current = Date.now();
+      const match = fresh.find((f) => f.quality === dl.quality && f.name === dl.name)
+        || fresh.find((f) => f.quality === dl.quality);
+      const freshHref = match && downloadHrefOf(match);
+      if (!freshHref) throw new Error("link no longer available");
+      if (tab) tab.location.href = freshHref;
+      else window.location.href = freshHref;
+    } catch {
+      tab?.close();
+      setDownloads([]);
+      setDownloadError("This download link has expired and could not be refreshed. Please close and reopen the download window.");
     }
   };
 
@@ -1157,10 +1197,7 @@ export default function EnglishMoviesPage() {
                           ? "bg-emerald-600 text-white"
                           : "bg-gray-700 text-gray-200";
 
-                      const rawHref = dl.proxy_url || dl.url;
-                      const downloadHref = rawHref?.startsWith("/")
-                        ? `https://api.reelplexi.com${rawHref}`
-                        : rawHref;
+                      const downloadHref = downloadHrefOf(dl);
 
                       return (
                         <div
@@ -1184,6 +1221,7 @@ export default function EnglishMoviesPage() {
                           <a
                             href={downloadHref}
                             download={dl.name}
+                            onClick={(e) => handleDownloadClick(e, dl)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center gap-2 px-4 py-2 bg-[#E50914] hover:bg-[#b80710] text-white text-xs font-bold rounded-lg shadow transition-transform active:scale-95 flex-shrink-0"
