@@ -230,6 +230,21 @@ button, a {
   width: 100% !important;
 }
 
+.art-video-player.art-fullscreen,
+.art-video-player.art-fullscreen-web {
+  width: 100% !important;
+  height: 100% !important;
+}
+.art-video-player .art-video {
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+}
+.art-video-player.kw-fill.art-fullscreen .art-video,
+.art-video-player.kw-fill.art-fullscreen-web .art-video {
+  object-fit: cover;
+}
+
 /* ── Card hover glow ── */
 .card-glow:hover {
   box-shadow: 0 0 0 1px rgba(229,9,20,0.4), 0 8px 32px rgba(0,0,0,0.6);

@@ -154,7 +154,9 @@ export function ArtPlayer({ url, poster, className, onEnded, episodes = [], curr
       muted: false,
       autoplay: true,
       pip: true,
-      autoSize: true,
+      // autoSize shrinks the player to the video's shape and leaves it stuck
+      // to the top (black space below wide films). Off: the video is centred.
+      autoSize: false,
       autoMini: false,
       screenshot: true,
       setting: true,
@@ -195,6 +197,31 @@ export function ArtPlayer({ url, poster, className, onEnded, episodes = [], curr
     // Add error handling
     art.on('error', () => {
       console.error('ArtPlayer playback error')
+    })
+
+    // "Fill screen": in full screen, zoom the picture to cover the whole
+    // display (the sides of wide films are cut off). Off shows the whole
+    // picture, centred. The choice is remembered on this device.
+    const FILL_KEY = 'katiwatch:fill-screen'
+    let fill = false
+    try { fill = localStorage.getItem(FILL_KEY) === '1' } catch { /* storage blocked */ }
+    const applyFill = () => art.template.$player.classList.toggle('kw-fill', fill)
+    applyFill()
+    art.controls.add({
+      name: 'fill-screen',
+      position: 'right',
+      index: 60,
+      html: fill ? 'Fit' : 'Fill',
+      tooltip: 'Fill screen / show whole picture (in full screen)',
+      click: function () {
+        fill = !fill
+        try { localStorage.setItem(FILL_KEY, fill ? '1' : '0') } catch { /* storage blocked */ }
+        applyFill()
+        const button = art.controls['fill-screen' as keyof typeof art.controls] as unknown as HTMLElement | undefined
+        if (button) button.textContent = fill ? 'Fit' : 'Fill'
+        // Zooming only shows in full screen, so go there if we aren't yet.
+        if (fill && !art.fullscreen && !art.fullscreenWeb) art.fullscreen = true
+      },
     })
 
     art.on('ready', () => {
