@@ -1,6 +1,11 @@
 import { NextRequest } from 'next/server';
+import { verifyAdminRequest } from '@/lib/apiAuth';
 
 export async function GET(req: NextRequest) {
+  // SECURITY: admin-only (this route spends API quota / sends push notifications)
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authorized) return auth.response;
+
   const { searchParams } = new URL(req.url);
   const seriesId = searchParams.get('seriesId');
   const apiKey = process.env.TMDB_API_KEY;

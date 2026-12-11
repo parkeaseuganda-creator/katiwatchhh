@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import AdminPanelLayout from "@/app/components/layout";
 import { useRef } from "react";
+import { authFetch } from '@/lib/authFetch';
 
 interface Episode {
   id?: string;
@@ -92,7 +93,7 @@ export default function ManageEpisodesPage() {
     if (!tmdbId || seasonOrder === null || !editForm.episode_number) return;
     setFetchLoading(true);
     try {
-      const res = await fetch(`/panel/api/series/fetch-episode?seriesId=${tmdbId}&seasonNumber=${seasonOrder}&episodeNumber=${editForm.episode_number}`);
+      const res = await authFetch(`/panel/api/series/fetch-episode?seriesId=${tmdbId}&seasonNumber=${seasonOrder}&episodeNumber=${editForm.episode_number}`);
       const data = await res.json();
       if (data && !data.error) {
         setEditForm(f => ({ 
@@ -113,7 +114,7 @@ export default function ManageEpisodesPage() {
 
   async function fetchFromTMDB() {
     const url = `/panel/api/seasons/${seasonId}/fetch-episodes`;
-    const res = await fetch(url, { method: "GET" });
+    const res = await authFetch(url, { method: "GET" });
     let data;
     try {
       data = await res.json();

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabaseClient";
+import { verifyAdminRequest } from '@/lib/apiAuth';
 
 // Define the TMDB season type
 interface TMDBSeason {
@@ -13,6 +14,10 @@ export async function GET(
   req: NextRequest,
   context: { params: Promise<{ seriesId: string }> }
 ) {
+  // SECURITY: admin-only (this route spends API quota / sends push notifications)
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authorized) return auth.response;
+
   const { seriesId } = await context.params;
 
   // 1. Get the TMDB ID for this series from your DB

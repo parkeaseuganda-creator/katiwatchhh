@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabaseClient";
+import { verifyAdminRequest } from '@/lib/apiAuth';
 
 interface TMDBEpisode {
   name: string;
@@ -13,6 +14,10 @@ export async function GET(
   req: NextRequest,
   context: { params: Promise<{ seasonId: string }> }
 ) {
+  // SECURITY: admin-only (this route spends API quota / sends push notifications)
+  const auth = await verifyAdminRequest(req);
+  if (!auth.authorized) return auth.response;
+
   const { seasonId } = await context.params;
 
   // 1. Fetch season data (to get series_id and season order)

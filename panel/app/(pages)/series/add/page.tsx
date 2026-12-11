@@ -4,6 +4,7 @@ import AdminPanelLayout from "@/app/components/layout";
 import Image from "next/image";
 import { supabase } from "@/lib/supabaseClient";
 import { useRouter } from "next/navigation";
+import { authFetch } from '@/lib/authFetch';
 
 interface TMDBSeries {
   id: number;
@@ -149,7 +150,7 @@ export default function AddSeriesPage() {
     setSearchError("");
     setResults([]);
     try {
-      const response = await fetch(`/panel/api/series/search?query=${encodeURIComponent(search)}`);
+      const response = await authFetch(`/panel/api/series/search?query=${encodeURIComponent(search)}`);
       const data: TMDBResults = await response.json();
       setResults(data.results || []);
     } catch (error) {
@@ -165,7 +166,7 @@ export default function AddSeriesPage() {
     // Fetch trailer
     let trailerUrl = "";
     try {
-      const videosResponse = await fetch(`/panel/api/series/trailer?seriesId=${series.id}`);
+      const videosResponse = await authFetch(`/panel/api/series/trailer?seriesId=${series.id}`);
       const videos: TMDBVideosResponse = await videosResponse.json();
       const trailer = videos.results?.find((v: TMDBVideo) => v.type === "Trailer" && v.site === "YouTube");
       if (trailer) trailerUrl = `https://www.youtube.com/watch?v=${trailer.key}`;
@@ -175,7 +176,7 @@ export default function AddSeriesPage() {
     // Fetch full series details for genres
     let genres: string[] = [];
     try {
-      const detailsResponse = await fetch(`/panel/api/series/details?seriesId=${series.id}`);
+      const detailsResponse = await authFetch(`/panel/api/series/details?seriesId=${series.id}`);
       const details: TMDBSeriesDetails = await detailsResponse.json();
       if (details.genres) {
         genres = details.genres
@@ -300,7 +301,7 @@ export default function AddSeriesPage() {
     if (!season) return;
     
     try {
-      const res = await fetch(`/panel/api/series/fetch-season?seriesId=${form.tmdb_id}&seasonNumber=${season.season_number}`);
+      const res = await authFetch(`/panel/api/series/fetch-season?seriesId=${form.tmdb_id}&seasonNumber=${season.season_number}`);
       if (!res.ok) throw new Error("Failed to fetch season");
       const data = await res.json();
       
@@ -355,7 +356,7 @@ export default function AddSeriesPage() {
     if (!episode) return;
     
     try {
-      const res = await fetch(`/panel/api/series/fetch-episode?seriesId=${form.tmdb_id}&seasonNumber=${season.season_number}&episodeNumber=${episode.episode_number}`);
+      const res = await authFetch(`/panel/api/series/fetch-episode?seriesId=${form.tmdb_id}&seasonNumber=${season.season_number}&episodeNumber=${episode.episode_number}`);
       if (!res.ok) throw new Error("Failed to fetch episode");
       const data = await res.json();
       

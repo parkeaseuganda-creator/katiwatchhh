@@ -12,6 +12,7 @@ import {
 import AdminPanelLayout from "@/app/components/layout";
 import Link from "next/link";
 import { useRef } from "react";
+import { authFetch } from '@/lib/authFetch';
 
 interface Season {
   id: string;
@@ -83,7 +84,7 @@ export default function ManageSeasonsPage() {
     if (!tmdbId || !editForm.order) return;
     setFetchLoading(true);
     try {
-      const res = await fetch(`/panel/api/series/fetch-season?seriesId=${tmdbId}&seasonNumber=${editForm.order}`);
+      const res = await authFetch(`/panel/api/series/fetch-season?seriesId=${tmdbId}&seasonNumber=${editForm.order}`);
       const data = await res.json();
       if (data && !data.error) {
         setEditForm(f => ({ ...f, name: data.name || f.name, overview: data.overview || f.overview }));
@@ -97,7 +98,7 @@ export default function ManageSeasonsPage() {
   }
 
   async function fetchFromTMDB() {
-    const res = await fetch(`/panel/api/series/${seriesId}/fetch-seasons`, { method: "GET" });
+    const res = await authFetch(`/panel/api/series/${seriesId}/fetch-seasons`, { method: "GET" });
     const data = await res.json();
     setFetchedSeasons(data.seasons || []);
     setShowReviewModal(true);

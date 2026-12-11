@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { supabase } from "@/lib/supabaseClient";
 import PushNotificationDialog from "@/components/PushNotificationDialog";
+import { authFetch } from '@/lib/authFetch';
 
 interface Notification {
   id: string;
@@ -119,7 +120,7 @@ export default function NotificationsPage() {
     setSending(notification.id);
     
     try {
-      const response = await fetch('/panel/api/notifications/send', {
+      const response = await authFetch('/panel/api/notifications/send', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

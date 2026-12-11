@@ -68,10 +68,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // Force logout for non-admins
           await supabase.auth.signOut({ scope: "local" });
           
-          // Clear all cookies forcefully to destroy the main app's session token too
-          document.cookie.split(";").forEach((c) => {
-            document.cookie = c.replace(/^ +/, "").replace(/=.*/, "=;expires=" + new Date().toUTCString() + ";path=/");
-          });
+          // The panel signs in with its own storage (localStorage), so signOut above is enough.
+          // Do NOT clear document.cookie: the panel is served from the main site's domain,
+          // and that would sign ordinary users out of katiwatch.com.
 
           // Hard redirect to clear React state completely and prevent routing loops
           if (mounted) window.location.href = "/panel/login?unauthorized=1";

@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { OneSignalService, PushNotificationData } from '@/lib/onesignal';
+import { verifyAdminRequest } from '@/lib/apiAuth';
 
 export async function POST(request: NextRequest) {
+  // SECURITY: admin-only (this route spends API quota / sends push notifications)
+  const auth = await verifyAdminRequest(request);
+  if (!auth.authorized) return auth.response;
+
   try {
     const body = await request.json();
     const {

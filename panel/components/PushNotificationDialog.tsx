@@ -18,6 +18,7 @@ import {
   getReelplexiSeries, 
   searchReelplexiSeries 
 } from '@/lib/reelplexi';
+import { authFetch } from '@/lib/authFetch';
 
 interface ContentItem {
   id: string;
@@ -162,7 +163,7 @@ export default function PushNotificationDialog({
         targetSegments: targetType === 'segments' ? segments : ['Subscribers'],
       };
 
-      const response = await fetch('/panel/api/notifications/send', {
+      const response = await authFetch('/panel/api/notifications/send', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

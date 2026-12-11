@@ -1,5 +1,9 @@
-const REELPLEXI_API_KEY = (process.env.REELPLEXI_API_KEY || process.env.NEXT_PUBLIC_REELPLEXI_API_KEY || '').replace(/[^\x20-\x7E]/g, '').trim();
 const isServer = typeof window === 'undefined';
+// Read through an alias: Next.js copies literal `process.env.NEXT_PUBLIC_*` into the browser bundle.
+const env = process.env;
+const REELPLEXI_API_KEY = isServer
+  ? (env.REELPLEXI_API_KEY || env['NEXT_PUBLIC_REELPLEXI_API_KEY'] || '').replace(/[^\x20-\x7E]/g, '').trim()
+  : '';
 const REELPLEXI_BASE_URL = isServer ? 'https://api.reelplexi.com' : '/panel/api/reelplexi';
 
 class ReelplexiError extends Error {
@@ -25,10 +29,10 @@ async function fetchReelplexi(endpoint: string, params: Record<string, string | 
     headers['Authorization'] = `Bearer ${REELPLEXI_API_KEY}`;
   }
 
-  const res = await fetch(url.toString(), {
-    headers,
-    cache: 'no-store',
-  });
+  // In the browser the request goes to our own proxy, which now requires the admin's login token.
+  const res = isServer
+    ? await fetch(url.toString(), { headers, cache: 'no-store' })
+    : await (await import('./authFetch')).authFetch(url.toString(), { headers, cache: 'no-store' });
 
   if (!res.ok) {
     let message = 'Unknown API error';
